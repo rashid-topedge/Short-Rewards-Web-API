@@ -2061,14 +2061,14 @@ async function takeDailyRewardSlot(
     [userId, day, kind]
   )) as { count: number; last_at: number } | undefined;
 
-  // if (maxPerDay <= 0 || (row && row.count >= maxPerDay)) {
-  //  return { ok: false, reason: "LIMIT" };
-  // }
+  if (maxPerDay <= 0 || (row && row.count >= maxPerDay)) {
+    return { ok: false, reason: "LIMIT" };
+  }
   // if (row && cooldownSeconds > 0) {
-  //  const elapsed = (now - row.last_at) / 1000;
-  //  if (elapsed < cooldownSeconds) {
-  //    return { ok: false, reason: "COOLDOWN", retryAfterSeconds: Math.ceil(cooldownSeconds - elapsed) };
-  //  }
+  //   const elapsed = (now - row.last_at) / 1000;
+  //   if (elapsed < cooldownSeconds) {
+  //     return { ok: false, reason: "COOLDOWN", retryAfterSeconds: Math.ceil(cooldownSeconds - elapsed) };
+  //   }
   // }
 
   await tx.run(
@@ -2585,9 +2585,6 @@ export async function processRedemptionAdmin(
     if (!data.transactionRef?.trim()) {
       return { success: false, message: "Transaction ID / Reference is mandatory when marking as PAID." };
     }
-    if (!data.receiptUrl?.trim()) {
-      return { success: false, message: "Receipt screenshot URL is mandatory when marking as PAID." };
-    }
   }
 
   const outcome = await db.tx(async (tx) => {
@@ -2607,7 +2604,7 @@ export async function processRedemptionAdmin(
         SET status = 'PAID', transaction_ref = ?, receipt_url = ?, admin_notes = ?, processed_at = ?
         WHERE id = ? AND status = 'PENDING'
       `,
-        [data.transactionRef!.trim(), data.receiptUrl!.trim(), data.adminNotes?.trim() || null, now, id]
+        [data.transactionRef!.trim(), data.receiptUrl?.trim() || null, data.adminNotes?.trim() || null, now, id]
       );
       if (res.changes !== 1) {
         return { ok: false as const, message: `Request is already ${existing.status}` };

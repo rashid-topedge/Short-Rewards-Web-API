@@ -17,9 +17,7 @@ import {
   DollarSign,
   AlertCircle,
   ShieldCheck,
-  UploadCloud,
 } from "lucide-react";
-import FileUploadManager from "@/components/admin/FileUploadManager";
 import { useCursorPager } from "@/components/admin/useCursorPager";
 import type { RedemptionRequest, SystemSettings } from "@/lib/types";
 
@@ -53,13 +51,7 @@ export default function AdminPayoutsPage() {
   const [selectedRedemption, setSelectedRedemption] = useState<RedemptionRequest | null>(null);
   const [isProcessModalOpen, setIsProcessModalOpen] = useState(false);
   const [transactionRef, setTransactionRef] = useState("");
-  const [receiptUrl, setReceiptUrl] = useState("");
-  // What the receipt looks like: the uploaded file itself (the bucket is private,
-  // so the stored link only opens once signed) or a pasted link.
-  const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
   const [adminNotes, setAdminNotes] = useState("");
-  const [uploadingReceipt, setUploadingReceipt] = useState(false);
-  const [showReceiptUploader, setShowReceiptUploader] = useState(false);
   const [processingAction, setProcessingAction] = useState(false);
   const [processError, setProcessError] = useState("");
 
@@ -143,39 +135,9 @@ export default function AdminPayoutsPage() {
   const openProcessModal = (r: RedemptionRequest) => {
     setSelectedRedemption(r);
     setTransactionRef("");
-    setReceiptUrl("");
-    setReceiptPreview(null);
     setAdminNotes("");
     setProcessError("");
     setIsProcessModalOpen(true);
-  };
-
-  const handleReceiptUrlSubmit = async () => {
-    if (!receiptUrl.trim()) return;
-    setUploadingReceipt(true);
-    setProcessError("");
-    try {
-      const res = await fetch("/api/admin/upload-receipt", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: receiptUrl.trim() }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { success: boolean; url?: string; error?: string; message?: string };
-        if (data.success && data.url) {
-          setReceiptUrl(data.url);
-        } else {
-          setProcessError(data.error || data.message || "Failed to register receipt URL");
-        }
-      } else {
-        const errData = await res.json();
-        setProcessError(errData.error || "Failed to register receipt URL");
-      }
-    } catch {
-      setProcessError("Network error registering receipt URL");
-    } finally {
-      setUploadingReceipt(false);
-    }
   };
 
   const handleProcessAction = async (action: "PAID" | "REJECTED") => {
@@ -184,10 +146,6 @@ export default function AdminPayoutsPage() {
     if (action === "PAID") {
       if (!transactionRef.trim()) {
         setProcessError("Transaction ID / Reference is mandatory when marking as PAID.");
-        return;
-      }
-      if (!receiptUrl.trim()) {
-        setProcessError("Payment receipt screenshot is mandatory when marking as PAID.");
         return;
       }
     }
@@ -199,7 +157,7 @@ export default function AdminPayoutsPage() {
       const res = await fetch(`/api/admin/redemptions/${selectedRedemption.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, transactionRef, receiptUrl, adminNotes }),
+        body: JSON.stringify({ action, transactionRef, adminNotes }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
@@ -523,87 +481,6 @@ export default function AdminPayoutsPage() {
                 />
               </div>
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-white">
-                    Payment Receipt Screenshot (Mandatory for PAID)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowReceiptUploader(!showReceiptUploader)}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 transition"
-                  >
-                    <UploadCloud className="w-3.5 h-3.5" />
-                    {showReceiptUploader ? "Hide Uploader" : "B2 Cloud Uploader (Progress & Resumable)"}
-                  </button>
-                </div>
-
-                <div className="flex gap-2">
-                  <input
-                    type="url"
-                    placeholder="https://... or upload receipt"
-                    value={receiptUrl}
-                    onChange={(e) => {
-                      setReceiptUrl(e.target.value);
-                      setReceiptPreview(e.target.value.trim() || null);
-                    }}
-                    onBlur={handleReceiptUrlSubmit}
-                    className="flex-1 bg-[#161c28] border border-[#222c3f] rounded-xl px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowReceiptUploader(true)}
-                    className="px-3 py-2 rounded-xl bg-[#222c3f] hover:bg-[#2d3a54] text-white text-xs font-semibold flex items-center gap-1.5 transition whitespace-nowrap"
-                  >
-                    <UploadCloud className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Upload File / Folder</span>
-                  </button>
-                </div>
-
-                {showReceiptUploader && (
-                  <div className="p-3.5 rounded-2xl bg-[#0f1422] border border-[#1f2a40] space-y-3">
-                    <FileUploadManager
-                      folderType="payouts"
-                      targetName={(selectedRedemption?.id ? `payout_${selectedRedemption.id}` : `payout_${Date.now()}`).toString().replace(/[^a-z0-9_-]/gi, "_")}
-                      // Images only: the app shows the receipt as a picture.
-                      accept="image/jpeg,image/png,image/webp"
-                      allowFolder={false}
-                      compact={true}
-                      onFileUploaded={(result) => {
-                        if (!result.file.type.startsWith("image/")) {
-                          setProcessError("The receipt must be an image (JPG, PNG or WebP) so the app can show it.");
-                          return;
-                        }
-                        setReceiptUrl(result.url);
-                        setReceiptPreview(URL.createObjectURL(result.file));
-                        setProcessError("");
-                      }}
-                    />
-                  </div>
-                )}
-
-                {uploadingReceipt && (
-                  <p className="text-[11px] text-amber-400 flex items-center gap-1 pt-1">
-                    <Loader2 className="w-3 h-3 animate-spin" /> Uploading receipt image or registering URL...
-                  </p>
-                )}
-                {receiptUrl && receiptPreview && (
-                  <div className="relative aspect-video max-h-36 rounded-lg overflow-hidden border border-[#222c3f] mt-2 bg-black">
-                    <Image
-                      src={receiptPreview}
-                      alt="Receipt preview"
-                      fill
-                      unoptimized
-                      className="object-contain"
-                      onError={() => setReceiptPreview(null)}
-                    />
-                  </div>
-                )}
-                {receiptUrl && !receiptPreview && (
-                  <p className="text-[11px] text-neutral-400 pt-1">Receipt attached (no preview for this link).</p>
-                )}
-              </div>
-
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-neutral-300">
                   Admin Notes / Remarks (Optional or Reason for Rejection)
@@ -629,7 +506,7 @@ export default function AdminPayoutsPage() {
               </button>
               <button
                 type="button"
-                disabled={processingAction || uploadingReceipt}
+                disabled={processingAction}
                 onClick={() => handleProcessAction("PAID")}
                 className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/30 transition disabled:opacity-50 flex items-center gap-1.5"
               >
