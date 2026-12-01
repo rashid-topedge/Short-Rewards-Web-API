@@ -5,6 +5,8 @@ import path from "path";
 
 export type FolderType = "dramas" | "reels" | "payouts";
 
+export const DEFAULT_MEDIA_CDN_URL = "https://b2-pull-zone.b-cdn.net";
+
 export interface B2Config {
   keyId: string;
   applicationKey: string;
@@ -44,12 +46,12 @@ export async function getB2ConfigForFolder(folderType: FolderType): Promise<B2Co
     keyId = settings.b2DramasKeyId || settings.s3AccessKey || process.env.B2_DRAMAS_KEY_ID || process.env.B2_KEY_ID || "";
     applicationKey = settings.b2DramasAppKey || settings.s3SecretKey || process.env.B2_DRAMAS_APP_KEY || process.env.B2_APPLICATION_KEY || "";
     bucketId = settings.b2DramasBucketId || settings.s3Bucket || process.env.B2_DRAMAS_BUCKET_ID || process.env.B2_BUCKET_ID || "";
-    publicUrl = settings.b2DramasPublicUrl || settings.s3PublicUrl || process.env.B2_DRAMAS_PUBLIC_URL || process.env.B2_PUBLIC_URL || "";
+    publicUrl = settings.b2DramasPublicUrl || settings.s3PublicUrl || process.env.B2_DRAMAS_PUBLIC_URL || process.env.B2_PUBLIC_URL || DEFAULT_MEDIA_CDN_URL;
   } else if (folderType === "reels") {
     keyId = settings.b2ReelsKeyId || settings.s3AccessKey || process.env.B2_REELS_KEY_ID || process.env.B2_KEY_ID || "";
     applicationKey = settings.b2ReelsAppKey || settings.s3SecretKey || process.env.B2_REELS_APP_KEY || process.env.B2_APPLICATION_KEY || "";
     bucketId = settings.b2ReelsBucketId || settings.s3Bucket || process.env.B2_REELS_BUCKET_ID || process.env.B2_BUCKET_ID || "";
-    publicUrl = settings.b2ReelsPublicUrl || settings.s3PublicUrl || process.env.B2_REELS_PUBLIC_URL || process.env.B2_PUBLIC_URL || "";
+    publicUrl = settings.b2ReelsPublicUrl || settings.s3PublicUrl || process.env.B2_REELS_PUBLIC_URL || process.env.B2_PUBLIC_URL || DEFAULT_MEDIA_CDN_URL;
   } else if (folderType === "payouts") {
     keyId = settings.b2PayoutsKeyId || settings.s3AccessKey || process.env.B2_PAYOUTS_KEY_ID || process.env.B2_KEY_ID || "";
     applicationKey = settings.b2PayoutsAppKey || settings.s3SecretKey || process.env.B2_PAYOUTS_APP_KEY || process.env.B2_APPLICATION_KEY || "";
@@ -519,6 +521,24 @@ export async function getUrlSigner(
   const prefixFor = options.scope === "file" ? (name: string) => name : tokenPrefixFor;
   const identity = (url: string) => url;
   const config = await getB2ConfigForFolder(folderType);
+  if (folderType === "dramas" || folderType === "reels") {
+    let publicUrl = config?.publicUrl;
+    if (!publicUrl) {
+      const settings = await getSystemSettings();
+      publicUrl =
+        folderType === "dramas"
+          ? settings.b2DramasPublicUrl || settings.s3PublicUrl || process.env.B2_DRAMAS_PUBLIC_URL || process.env.B2_PUBLIC_URL || DEFAULT_MEDIA_CDN_URL
+          : settings.b2ReelsPublicUrl || settings.s3PublicUrl || process.env.B2_REELS_PUBLIC_URL || process.env.B2_PUBLIC_URL || DEFAULT_MEDIA_CDN_URL;
+    }
+    const cdnBase = publicUrl.trim().replace(/\/$/, "");
+    return (url: string) => {
+      if (!url) return url;
+      const fileName = b2FileNameFromUrl(url, cdnBase);
+      if (!fileName) return url;
+      return `${cdnBase}/${fileName}`;
+    };
+  }
+
   if (!config) return identity;
 
   try {

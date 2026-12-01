@@ -96,7 +96,9 @@ export async function runStorageCheck(folderType: FolderType): Promise<{ ok: boo
   try {
     const sign = await getUrlSigner(folderType, [url], { scope: folderType === "payouts" ? "file" : "folder" });
     const signed = sign(url);
-    if (isPrivate && !signed.includes("Authorization=")) {
+    const usesCdn = folderType === "dramas" || folderType === "reels";
+    if (isPrivate && !usesCdn && !signed.includes("Authorization=")) {
+
       add("Signed link", false, "Couldn't make a signed link (the key needs the shareFiles permission). The app would get a link that doesn't open.");
     } else {
       const res = await fetch(signed, { cache: "no-store" });
@@ -110,7 +112,7 @@ export async function runStorageCheck(folderType: FolderType): Promise<{ ok: boo
           : `Downloading through the link failed (HTTP ${res.status}).${config!.publicUrl ? " Check the Public URL setting: it must serve this bucket." : ""}`
       );
     }
-    if (isPrivate) {
+    if (isPrivate && !usesCdn) {
       const plain = await fetch(url, { cache: "no-store" });
       add(
         "Private",
