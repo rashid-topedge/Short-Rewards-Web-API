@@ -602,6 +602,11 @@ async function createSchema(db: DbApi): Promise<void> {
     `INSERT OR IGNORE INTO drama_tags (tag, drama_id)
         SELECT lower(trim(CAST(j.value AS TEXT))), d.drama_id FROM dramas AS d, json_each(CASE WHEN json_valid(d.tags_json) AND json_type(d.tags_json) = 'array' THEN d.tags_json ELSE '[]' END) AS j
         WHERE j.value IS NOT NULL AND trim(CAST(j.value AS TEXT)) <> ''`,
+    // v19: track uploader on episodes for moderator upload stats.
+    `ALTER TABLE episodes ADD COLUMN created_by_id TEXT`,
+    `ALTER TABLE episodes ADD COLUMN created_by_name TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_episodes_owner ON episodes (created_by_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_reels_created_at ON reels (created_at)`,
   ];
 
   for (const sql of statements) {
@@ -3163,7 +3168,7 @@ export type EpisodeInput = {
  * thumbnail files go to the B2 delete queue). On replace, a title / thumbnail /
  * length that isn't sent keeps its current value.
  */
-export async function saveEpisodeAdmin(dramaId: number, ep: number, input: EpisodeInput): Promise<EpisodeItem[]> {
+export async function saveEpisodeAdmin(dramaId: number, ep: number, input: EpisodeInput & { createdBy?: { id: string; name: string } | null }): Promise<EpisodeItem[]> {
   const db = await getDb();
   const now = Date.now();
   const url = input.url.trim();
@@ -3190,13 +3195,13 @@ export async function saveEpisodeAdmin(dramaId: number, ep: number, input: Episo
       published: input.isPublished === undefined ? (old ? old.is_published : 1) : input.isPublished ? 1 : 0,
     };
     await tx.run(
-      `INSERT INTO episodes (drama_id, ep, title, url, thumbnail_url, duration_seconds, is_published, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO episodes (drama_id, ep, title, url, thumbnail_url, duration_seconds, is_published, created_by_id, created_by_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(drama_id, ep) DO UPDATE SET
          title = excluded.title, url = excluded.url, thumbnail_url = excluded.thumbnail_url,
-         duration_seconds = excluded.duration_seconds, is_published = excluded.is_published,
+         duration_seconds = excluded.duration_seconds, is_published = excluded.is_published, created_by_id = COALESCE(episodes.created_by_id, excluded.created_by_id), created_by_name = COALESCE(episodes.created_by_name, excluded.created_by_name),
          updated_at = excluded.updated_at`,
-      [dramaId, ep, next.title, url, next.thumb, next.duration, next.published, now, now]
+      [dramaId, ep, next.title, url, next.thumb, next.duration, next.published, input.createdBy?.id ?? null, input.createdBy?.name ?? null, now, now]
     );
     await refreshDramaEpisodeStats(tx, dramaId);
     const replaced: (string | null)[] = [];
@@ -5578,4 +5583,180 @@ export async function reviewReferralAdmin(
     invalidateCounts("referrals");
     return { ok: true as const };
   });
+}
+
+
+export type ModeratorUploadStat = {
+  moderatorId: number;
+  actorId: string;
+  username: string;
+  displayName: string;
+  lead: boolean;
+  disabled: boolean;
+  reelsCount: number;
+  reelsDraftCount: number;
+  dramaVideosCount: number;
+  dramaVideosDraftCount: number;
+  dramasCount: number;
+  dramasDraftCount: number;
+  totalVideos: number;
+  totalDraftVideos: number;
+};
+
+export type ModeratorUploadStatsResult = {
+  summary: {
+    moderatorCount: number;
+    totalReels: number;
+    totalReelsDraft: number;
+    totalDramaVideos: number;
+    totalDramaVideosDraft: number;
+    totalDramas: number;
+    totalDramasDraft: number;
+    totalVideos: number;
+    totalDraftVideos: number;
+  };
+  items: ModeratorUploadStat[];
+};
+
+/**
+ * Per-moderator video upload counts (reels + drama episodes, including drafts),
+ * filterable by moderator name/username and upload date range.
+ */
+export async function getModeratorUploadStats(options: {
+  query?: string;
+  fromMs?: number;
+  toMs?: number;
+} = {}): Promise<ModeratorUploadStatsResult> {
+  const db = await getDb();
+  const q = options.query?.trim().toLowerCase() || "";
+
+  const mods = (await db.all(
+    "SELECT id, username, display_name, is_lead, disabled FROM admin_users WHERE role = 'moderator' ORDER BY is_lead DESC, disabled ASC, display_name COLLATE NOCASE ASC"
+  )) as {
+    id: number;
+    username: string;
+    display_name: string | null;
+    is_lead: number;
+    disabled: number;
+  }[];
+
+  const filteredMods = q
+    ? mods.filter((m) => {
+        const display = (m.display_name || m.username).toLowerCase();
+        return display.includes(q) || m.username.toLowerCase().includes(q);
+      })
+    : mods;
+
+  const dateConds = (col: string): { sql: string; params: InValue[] } => {
+    const parts: string[] = [];
+    const params: InValue[] = [];
+    if (options.fromMs !== undefined) {
+      parts.push(`${col} >= ?`);
+      params.push(options.fromMs);
+    }
+    if (options.toMs !== undefined) {
+      parts.push(`${col} <= ?`);
+      params.push(options.toMs);
+    }
+    return { sql: parts.length ? ` AND ${parts.join(" AND ")}` : "", params };
+  };
+
+  const reelsDate = dateConds("created_at");
+  const episodesDate = dateConds("e.created_at");
+  const dramasDate = dateConds("created_at");
+
+  const [reelRows, episodeRows, dramaRows] = await Promise.all([
+    db.all(
+      `SELECT created_by_id AS actor_id,
+              COUNT(*) AS total_count,
+              SUM(CASE WHEN is_published = 0 THEN 1 ELSE 0 END) AS draft_count
+       FROM reels
+       WHERE created_by_id LIKE 'mod:%'${reelsDate.sql}
+       GROUP BY created_by_id`,
+      reelsDate.params
+    ) as Promise<{ actor_id: string; total_count: number; draft_count: number | null }[]>,
+    db.all(
+      `SELECT COALESCE(e.created_by_id, d.created_by_id) AS actor_id,
+              COUNT(*) AS total_count,
+              SUM(CASE WHEN e.is_published = 0 OR COALESCE(d.is_published, 0) = 0 THEN 1 ELSE 0 END) AS draft_count
+       FROM episodes e
+       LEFT JOIN dramas d ON d.drama_id = e.drama_id
+       WHERE COALESCE(e.created_by_id, d.created_by_id) LIKE 'mod:%'${episodesDate.sql}
+       GROUP BY COALESCE(e.created_by_id, d.created_by_id)`,
+      episodesDate.params
+    ) as Promise<{ actor_id: string; total_count: number; draft_count: number | null }[]>,
+    db.all(
+      `SELECT created_by_id AS actor_id,
+              COUNT(*) AS total_count,
+              SUM(CASE WHEN is_published = 0 THEN 1 ELSE 0 END) AS draft_count
+       FROM dramas
+       WHERE created_by_id LIKE 'mod:%'${dramasDate.sql}
+       GROUP BY created_by_id`,
+      dramasDate.params
+    ) as Promise<{ actor_id: string; total_count: number; draft_count: number | null }[]>,
+  ]);
+
+  const toMap = (rows: { actor_id: string; total_count: number; draft_count: number | null }[]) => {
+    const map = new Map<string, { total: number; draft: number }>();
+    for (const r of rows) {
+      map.set(r.actor_id, { total: Number(r.total_count) || 0, draft: Number(r.draft_count) || 0 });
+    }
+    return map;
+  };
+
+  const reelMap = toMap(reelRows);
+  const episodeMap = toMap(episodeRows);
+  const dramaMap = toMap(dramaRows);
+
+  const items: ModeratorUploadStat[] = filteredMods.map((m) => {
+    const actorId = `mod:${m.id}`;
+    const reels = reelMap.get(actorId) ?? { total: 0, draft: 0 };
+    const episodes = episodeMap.get(actorId) ?? { total: 0, draft: 0 };
+    const dramas = dramaMap.get(actorId) ?? { total: 0, draft: 0 };
+    return {
+      moderatorId: m.id,
+      actorId,
+      username: m.username,
+      displayName: m.display_name || m.username,
+      lead: m.is_lead === 1,
+      disabled: m.disabled === 1,
+      reelsCount: reels.total,
+      reelsDraftCount: reels.draft,
+      dramaVideosCount: episodes.total,
+      dramaVideosDraftCount: episodes.draft,
+      dramasCount: dramas.total,
+      dramasDraftCount: dramas.draft,
+      totalVideos: reels.total + episodes.total,
+      totalDraftVideos: reels.draft + episodes.draft,
+    };
+  });
+
+  items.sort((a, b) => b.totalVideos - a.totalVideos || a.displayName.localeCompare(b.displayName));
+
+  const summary = items.reduce(
+    (acc, item) => ({
+      moderatorCount: acc.moderatorCount + 1,
+      totalReels: acc.totalReels + item.reelsCount,
+      totalReelsDraft: acc.totalReelsDraft + item.reelsDraftCount,
+      totalDramaVideos: acc.totalDramaVideos + item.dramaVideosCount,
+      totalDramaVideosDraft: acc.totalDramaVideosDraft + item.dramaVideosDraftCount,
+      totalDramas: acc.totalDramas + item.dramasCount,
+      totalDramasDraft: acc.totalDramasDraft + item.dramasDraftCount,
+      totalVideos: acc.totalVideos + item.totalVideos,
+      totalDraftVideos: acc.totalDraftVideos + item.totalDraftVideos,
+    }),
+    {
+      moderatorCount: 0,
+      totalReels: 0,
+      totalReelsDraft: 0,
+      totalDramaVideos: 0,
+      totalDramaVideosDraft: 0,
+      totalDramas: 0,
+      totalDramasDraft: 0,
+      totalVideos: 0,
+      totalDraftVideos: 0,
+    }
+  );
+
+  return { summary, items };
 }

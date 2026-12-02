@@ -18,6 +18,7 @@ import {
   KeyRound,
   Gift,
   UserPlus,
+  BarChart3,
 } from "lucide-react";
 
 export default async function AdminLayout({
@@ -44,6 +45,7 @@ export default async function AdminLayout({
         { label: "Referrals", href: "/admin/referrals", icon: UserPlus },
         { label: "Storage & B2 Keys", href: "/admin/settings", icon: CloudCog },
         { label: "Team", href: "/admin/team", icon: UserCog },
+        { label: "Upload Stats", href: "/admin/upload-stats", icon: BarChart3 },
         { label: "Activity Log", href: "/admin/activity", icon: History },
         { label: "My Account", href: "/admin/account", icon: KeyRound },
       ]
@@ -54,6 +56,7 @@ export default async function AdminLayout({
         { label: "Payouts & Redemptions", href: "/admin/payouts", icon: CreditCard },
         { label: "Rewards", href: "/admin/rewards", icon: Gift },
         { label: "Team", href: "/admin/team", icon: UserCog },
+        { label: "Upload Stats", href: "/admin/upload-stats", icon: BarChart3 },
       ]
     : [
         { label: "Dramas & Series", href: "/admin/dramas", icon: Tv2 },

@@ -58,6 +58,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
       thumbnailUrl: body?.thumbnailUrl === undefined ? undefined : typeof body.thumbnailUrl === "string" ? body.thumbnailUrl : null,
       durationSeconds: body?.durationSeconds === undefined ? undefined : Number.isFinite(duration) ? duration : null,
       isPublished: body?.isPublished === undefined ? undefined : Boolean(body.isPublished),
+      createdBy: { id: session.actorId, name: session.displayName },
     });
     await logActivity(actorOf(session), {
       action: existing ? "episode.replaced" : "episode.added",
