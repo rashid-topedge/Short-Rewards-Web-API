@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const cursor = searchParams.get("cursor") || undefined;
   const limit = parseInt(searchParams.get("limit") || "10", 10);
-  const dramaIdParam = searchParams.get("dramaId");
+  const dramaIdParam = searchParams.get("dramaId") ?? searchParams.get("drama");
   const dramaId = dramaIdParam ? parseInt(dramaIdParam, 10) : undefined;
   const sortParam = searchParams.get("sort");
   const sort = sortParam === "trending" || sortParam === "random" ? sortParam : "newest";

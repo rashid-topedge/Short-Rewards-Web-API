@@ -1,58 +1,72 @@
-import { addReelViews } from "@/lib/db";
+import { addDramaViews, addEpisodeViews, addReelViews } from "@/lib/db";
 
 /**
- * Buffers reel view counts in memory and writes them in batches, instead of one
+ * Buffers view counts in memory and writes them in batches, instead of one
  * UPDATE per view. A flush happens when FLUSH_EVERY_MS has passed since the last
- * one or when MAX_PENDING distinct reels are waiting, whichever comes first.
- *
- * Trade-offs: counts can lag by up to ~10 seconds, and on a restart at most the
- * views since the last flush (~10 s worth) are lost. That's acceptable for a
- * popularity counter, and far cheaper than one database write per view.
+ * one or when MAX_PENDING distinct items are waiting, whichever comes first.
  */
 
 const FLUSH_EVERY_MS = 10_000;
 const MAX_PENDING = 500;
 
-let pending = new Map<number, number>();
-let lastFlush = Date.now();
-let flushing: Promise<void> | null = null;
-let timer: ReturnType<typeof setTimeout> | null = null;
+function createBufferedCounter<K>(label: string, flushBatch: (batch: Map<K, number>) => Promise<void>) {
+  let pending = new Map<K, number>();
+  let lastFlush = Date.now();
+  let flushing: Promise<void> | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
 
-export function recordReelView(reelId: number): void {
-  pending.set(reelId, (pending.get(reelId) ?? 0) + 1);
-  if (pending.size >= MAX_PENDING) {
-    void flushReelViews();
-  } else if (!timer) {
-    timer = setTimeout(() => void flushReelViews(), FLUSH_EVERY_MS);
-    // Don't keep the process alive just for this timer.
-    (timer as { unref?: () => void }).unref?.();
-  }
+  const flush = async (): Promise<void> => {
+    if (flushing) return flushing;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (pending.size === 0) return;
+
+    const batch = pending;
+    pending = new Map();
+    lastFlush = Date.now();
+    flushing = flushBatch(batch)
+      .catch((err) => {
+        for (const [id, n] of batch) pending.set(id, (pending.get(id) ?? 0) + n);
+        console.error(`Failed to flush ${label}:`, err);
+      })
+      .finally(() => {
+        flushing = null;
+      });
+    return flushing;
+  };
+
+  const record = (key: K): void => {
+    pending.set(key, (pending.get(key) ?? 0) + 1);
+    if (pending.size >= MAX_PENDING) {
+      void flush();
+    } else if (!timer) {
+      timer = setTimeout(() => void flush(), FLUSH_EVERY_MS);
+      (timer as { unref?: () => void }).unref?.();
+    }
+  };
+
+  const flushDue = (): boolean =>
+    pending.size > 0 && (pending.size >= MAX_PENDING || Date.now() - lastFlush >= FLUSH_EVERY_MS);
+
+  return { record, flushDue, flush };
 }
 
-/** True when a flush is due; call flushReelViews() (e.g. from `after`) in that case. */
-export function reelViewsFlushDue(): boolean {
-  return pending.size > 0 && (pending.size >= MAX_PENDING || Date.now() - lastFlush >= FLUSH_EVERY_MS);
-}
+const reelViews = createBufferedCounter<number>("reel views", addReelViews);
+const dramaViews = createBufferedCounter<number>("drama views", addDramaViews);
+const episodeViews = createBufferedCounter<string>("episode views", addEpisodeViews);
 
-export async function flushReelViews(): Promise<void> {
-  if (flushing) return flushing;
-  if (timer) {
-    clearTimeout(timer);
-    timer = null;
-  }
-  if (pending.size === 0) return;
+export const recordReelView = reelViews.record;
+export const reelViewsFlushDue = reelViews.flushDue;
+export const flushReelViews = reelViews.flush;
 
-  const batch = pending;
-  pending = new Map();
-  lastFlush = Date.now();
-  flushing = addReelViews(batch)
-    .catch((err) => {
-      // Put the counts back so they're retried with the next flush.
-      for (const [id, n] of batch) pending.set(id, (pending.get(id) ?? 0) + n);
-      console.error("Failed to flush reel views:", err);
-    })
-    .finally(() => {
-      flushing = null;
-    });
-  return flushing;
+export const recordDramaView = dramaViews.record;
+export const dramaViewsFlushDue = dramaViews.flushDue;
+export const flushDramaViews = dramaViews.flush;
+
+export function recordEpisodeView(dramaId: number, ep: number): void {
+  episodeViews.record(`${dramaId}:${ep}`);
 }
+export const episodeViewsFlushDue = episodeViews.flushDue;
+export const flushEpisodeViews = episodeViews.flush;

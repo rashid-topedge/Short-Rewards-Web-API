@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { claimedEpisodeNumbers, getDrama, getRewardConfig, listEpisodes } from "@/lib/db";
+import { claimedEpisodeNumbers, getDrama, getRewardConfig, likedEpisodeNumbers, listEpisodes } from "@/lib/db";
 import { signEpisodes } from "@/lib/dramaMedia";
 import { authError, optionalUser } from "@/lib/userAuth";
 
@@ -8,9 +8,9 @@ export const dynamic = "force-dynamic";
 /**
  * GET /api/dramas/:id/episodes
  *
- * Each episode: ep, title, playUrl, thumbnailUrl, durationSeconds (links signed
- * for the private bucket) and `rewardCoins`. With `Authorization: Bearer
- * <accessToken>` each also has `rewardClaimed`.
+ * Each episode: ep, title, playUrl, thumbnailUrl, durationSeconds, viewCount,
+ * likeCount, and `rewardCoins`. With `Authorization: Bearer <accessToken>`
+ * each also has `rewardClaimed` and `liked`.
  */
 export async function GET(
   request: NextRequest,
@@ -26,22 +26,23 @@ export async function GET(
   const userId = who?.userId;
 
   try {
-    const [drama, rewards, claimed] = await Promise.all([
+    const [drama, rewards, claimed, liked] = await Promise.all([
       getDrama(id),
       getRewardConfig(),
       userId ? claimedEpisodeNumbers(userId, id) : Promise.resolve(null),
+      userId ? likedEpisodeNumbers(userId, id) : Promise.resolve(null),
     ]);
     if (!drama) return Response.json({ error: "Drama not found" }, { status: 404 });
     const episodes = (await signEpisodes(await listEpisodes(id))).map((e) => ({
       ...e,
       rewardCoins: rewards.episode.coins,
       ...(claimed ? { rewardClaimed: claimed.has(e.ep) } : {}),
+      ...(liked ? { liked: liked.has(e.ep) } : {}),
     }));
     return Response.json(
       { dramaId: id, episodes },
       {
         headers: {
-          // Signed links stay valid for at least a day, so a short shared cache is safe when signed out.
           "Cache-Control": userId ? "private, no-store" : "public, s-maxage=60, stale-while-revalidate=300",
         },
       },

@@ -98,6 +98,8 @@ interface EpisodeRow {
   url: string | null;
   thumbnail_url: string | null;
   duration_seconds: number | null;
+  view_count?: number | null;
+  like_count?: number | null;
   is_published: number;
 }
 
@@ -239,7 +241,7 @@ async function initDb(): Promise<DbApi> {
 
 // Bump this whenever `statements` below changes. On a cold start we read one
 // row instead of re-running ~40 DDL statements against Turso.
-const SCHEMA_VERSION = 19;
+const SCHEMA_VERSION = 20;
 
 async function createSchema(db: DbApi): Promise<void> {
   await db.run(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
@@ -607,6 +609,22 @@ async function createSchema(db: DbApi): Promise<void> {
     `ALTER TABLE episodes ADD COLUMN created_by_name TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_episodes_owner ON episodes (created_by_id, created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_reels_created_at ON reels (created_at)`,
+    // v20: drama & episode view/like counters and per-user like tracking.
+    `ALTER TABLE episodes ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE episodes ADD COLUMN like_count INTEGER NOT NULL DEFAULT 0`,
+    `CREATE TABLE IF NOT EXISTS user_drama_likes (
+      user_id TEXT NOT NULL,
+      drama_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, drama_id)
+    ) WITHOUT ROWID`,
+    `CREATE TABLE IF NOT EXISTS user_episode_likes (
+      user_id TEXT NOT NULL,
+      drama_id INTEGER NOT NULL,
+      ep INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, drama_id, ep)
+    ) WITHOUT ROWID`,
   ];
 
   for (const sql of statements) {
@@ -1083,7 +1101,7 @@ export async function getDrama(dramaId: number, includeUnpublished = false): Pro
 export async function listEpisodes(dramaId: number, includeUnpublished = false): Promise<EpisodeItem[]> {
   const db = await getDb();
   let sql = `
-    SELECT ep, title, url, thumbnail_url, duration_seconds, is_published
+    SELECT ep, title, url, thumbnail_url, duration_seconds, view_count, like_count, is_published
     FROM episodes
     WHERE drama_id = ?
   `;
@@ -1099,6 +1117,8 @@ export async function listEpisodes(dramaId: number, includeUnpublished = false):
     playUrl: row.url,
     thumbnailUrl: row.thumbnail_url ?? null,
     durationSeconds: row.duration_seconds ?? null,
+    viewCount: row.view_count ?? 0,
+    likeCount: row.like_count ?? 0,
     isPublished: Boolean(row.is_published),
   }));
 }
@@ -3767,6 +3787,8 @@ async function purgeUserData(userId: string): Promise<void> {
     await tx.run("DELETE FROM reward_claim_keys WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM user_reel_rewards WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM user_reel_likes WHERE user_id = ?", [userId]);
+    await tx.run("DELETE FROM user_drama_likes WHERE user_id = ?", [userId]);
+    await tx.run("DELETE FROM user_episode_likes WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM user_daily_reward_counts WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM referrals WHERE referee_user_id = ?", [userId]);
     await tx.run("DELETE FROM users WHERE user_id = ?", [userId]);
@@ -3812,6 +3834,8 @@ export async function deleteUserAdmin(userId: string): Promise<boolean> {
     await tx.run("DELETE FROM reward_claim_keys WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM user_reel_rewards WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM user_reel_likes WHERE user_id = ?", [userId]);
+    await tx.run("DELETE FROM user_drama_likes WHERE user_id = ?", [userId]);
+    await tx.run("DELETE FROM user_episode_likes WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM user_daily_reward_counts WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM users WHERE user_id = ?", [userId]);
   });
@@ -4984,6 +5008,8 @@ export async function moderatorEditReel(
           video_url: string;
           thumbnail_url: string | null;
           duration_seconds: number | null;
+  view_count?: number | null;
+  like_count?: number | null;
           drama_id: number | null;
           episode_number: number | null;
           is_published: number;
@@ -5759,4 +5785,170 @@ export async function getModeratorUploadStats(options: {
   );
 
   return { summary, items };
+}
+
+
+// ==========================================
+// DRAMA & EPISODE VIEWS / LIKES
+// ==========================================
+
+/** Adds buffered play_count increments to dramas in one atomic batch. */
+export async function addDramaViews(counts: Map<number, number>): Promise<void> {
+  if (counts.size === 0) return;
+  const db = await getDb();
+  await db.batch(
+    [...counts].map(([dramaId, n]) => ({
+      sql: "UPDATE dramas SET play_count = play_count + ? WHERE drama_id = ?",
+      args: [n, dramaId],
+    })),
+    "write"
+  );
+}
+
+export async function incrementDramaLikes(dramaId: number): Promise<number | null> {
+  const db = await getDb();
+  const row = (await db.get(
+    "UPDATE dramas SET like_count = like_count + 1 WHERE drama_id = ? AND is_published = 1 RETURNING like_count",
+    [dramaId]
+  )) as { like_count: number } | undefined;
+  return row ? Number(row.like_count) : null;
+}
+
+export async function decrementDramaLikes(dramaId: number): Promise<number | null> {
+  const db = await getDb();
+  const row = (await db.get(
+    "UPDATE dramas SET like_count = MAX(0, like_count - 1) WHERE drama_id = ? AND is_published = 1 RETURNING like_count",
+    [dramaId]
+  )) as { like_count: number } | undefined;
+  return row ? Number(row.like_count) : null;
+}
+
+/**
+ * Signed-in drama like/unlike: counted once per user.
+ * Returns null when the drama doesn't exist or isn't published.
+ */
+export async function setUserDramaLike(
+  userId: string,
+  dramaId: number,
+  like: boolean
+): Promise<{ liked: boolean; likeCount: number } | null> {
+  const db = await getDb();
+  return db.tx(async (tx) => {
+    const drama = (await tx.get("SELECT like_count FROM dramas WHERE drama_id = ? AND is_published = 1", [dramaId])) as
+      | { like_count: number | null }
+      | undefined;
+    if (!drama) return null;
+    const changed = like
+      ? await tx.run(
+          "INSERT INTO user_drama_likes (user_id, drama_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+          [userId, dramaId, Date.now()]
+        )
+      : await tx.run("DELETE FROM user_drama_likes WHERE user_id = ? AND drama_id = ?", [userId, dramaId]);
+    let likeCount = drama.like_count || 0;
+    if (changed.changes > 0) {
+      const row = (await tx.get(
+        like
+          ? "UPDATE dramas SET like_count = like_count + 1 WHERE drama_id = ? RETURNING like_count"
+          : "UPDATE dramas SET like_count = MAX(0, like_count - 1) WHERE drama_id = ? RETURNING like_count",
+        [dramaId]
+      )) as { like_count: number } | undefined;
+      likeCount = row?.like_count ?? likeCount;
+    }
+    return { liked: like, likeCount };
+  });
+}
+
+export async function hasUserLikedDrama(userId: string, dramaId: number): Promise<boolean> {
+  const db = await getDb();
+  const row = await db.get("SELECT 1 FROM user_drama_likes WHERE user_id = ? AND drama_id = ?", [userId, dramaId]);
+  return Boolean(row);
+}
+
+/** Adds buffered view_count increments to episodes in one atomic batch. */
+export async function addEpisodeViews(counts: Map<string, number>): Promise<void> {
+  if (counts.size === 0) return;
+  const db = await getDb();
+  await db.batch(
+    [...counts].map(([key, n]) => {
+      const [dramaId, ep] = key.split(":").map(Number);
+      return {
+        sql: "UPDATE episodes SET view_count = view_count + ? WHERE drama_id = ? AND ep = ?",
+        args: [n, dramaId, ep],
+      };
+    }),
+    "write"
+  );
+}
+
+export async function incrementEpisodeLikes(dramaId: number, ep: number): Promise<number | null> {
+  const db = await getDb();
+  const row = (await db.get(
+    `UPDATE episodes SET like_count = like_count + 1
+     WHERE drama_id = ? AND ep = ? AND is_published = 1
+       AND EXISTS (SELECT 1 FROM dramas d WHERE d.drama_id = episodes.drama_id AND d.is_published = 1)
+     RETURNING like_count`,
+    [dramaId, ep]
+  )) as { like_count: number } | undefined;
+  return row ? Number(row.like_count) : null;
+}
+
+export async function decrementEpisodeLikes(dramaId: number, ep: number): Promise<number | null> {
+  const db = await getDb();
+  const row = (await db.get(
+    `UPDATE episodes SET like_count = MAX(0, like_count - 1)
+     WHERE drama_id = ? AND ep = ? AND is_published = 1
+       AND EXISTS (SELECT 1 FROM dramas d WHERE d.drama_id = episodes.drama_id AND d.is_published = 1)
+     RETURNING like_count`,
+    [dramaId, ep]
+  )) as { like_count: number } | undefined;
+  return row ? Number(row.like_count) : null;
+}
+
+/**
+ * Signed-in episode like/unlike: counted once per user.
+ * Returns null when the drama/episode doesn't exist or isn't published.
+ */
+export async function setUserEpisodeLike(
+  userId: string,
+  dramaId: number,
+  ep: number,
+  like: boolean
+): Promise<{ liked: boolean; likeCount: number } | null> {
+  const db = await getDb();
+  return db.tx(async (tx) => {
+    const row = (await tx.get(
+      `SELECT e.like_count
+       FROM episodes e
+       JOIN dramas d ON d.drama_id = e.drama_id
+       WHERE e.drama_id = ? AND e.ep = ? AND e.is_published = 1 AND d.is_published = 1`,
+      [dramaId, ep]
+    )) as { like_count: number | null } | undefined;
+    if (!row) return null;
+    const changed = like
+      ? await tx.run(
+          "INSERT INTO user_episode_likes (user_id, drama_id, ep, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+          [userId, dramaId, ep, Date.now()]
+        )
+      : await tx.run("DELETE FROM user_episode_likes WHERE user_id = ? AND drama_id = ? AND ep = ?", [userId, dramaId, ep]);
+    let likeCount = row.like_count || 0;
+    if (changed.changes > 0) {
+      const updated = (await tx.get(
+        like
+          ? "UPDATE episodes SET like_count = like_count + 1 WHERE drama_id = ? AND ep = ? RETURNING like_count"
+          : "UPDATE episodes SET like_count = MAX(0, like_count - 1) WHERE drama_id = ? AND ep = ? RETURNING like_count",
+        [dramaId, ep]
+      )) as { like_count: number } | undefined;
+      likeCount = updated?.like_count ?? likeCount;
+    }
+    return { liked: like, likeCount };
+  });
+}
+
+export async function likedEpisodeNumbers(userId: string, dramaId: number): Promise<Set<number>> {
+  const db = await getDb();
+  const rows = (await db.all("SELECT ep FROM user_episode_likes WHERE user_id = ? AND drama_id = ?", [
+    userId,
+    dramaId,
+  ])) as { ep: number }[];
+  return new Set(rows.map((r) => Number(r.ep)));
 }

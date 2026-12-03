@@ -45,6 +45,8 @@ export type EpisodeItem = {
   playUrl: string | null;
   thumbnailUrl: string | null;
   durationSeconds: number | null;
+  viewCount?: number;
+  likeCount?: number;
   isPublished?: boolean;
   /** Admin only: signed links so private-bucket media shows in the console. */
   previewUrl?: string | null;
