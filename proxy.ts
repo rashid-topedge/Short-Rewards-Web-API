@@ -16,7 +16,7 @@ import { getStaffSession, isAdminOrLead } from "@/lib/auth";
 /** Console pages moderators may open. */
 const MODERATOR_PAGES = ["/admin/reels", "/admin/dramas"];
 /** Extra pages for lead moderators. */
-const LEAD_PAGES = ["/admin/rewards", "/admin/team", "/admin/payouts"];
+const LEAD_PAGES = ["/admin/rewards", "/admin/team", "/admin/payouts", "/admin/upload-stats"];
 
 const under = (pathname: string, pages: string[]) => pages.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 
