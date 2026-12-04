@@ -609,7 +609,7 @@ function buildPart(p: Parsed, start: number, end: number, isLast: boolean): { bl
   const video = p.tracks[0];
   return {
     blob: new Blob(pieces, { type: "video/mp4" }),
-    durationSeconds: trackDurations[0] / video.timescale,
+    durationSeconds: Math.round(trackDurations[0] / video.timescale),
   };
 }
 
@@ -632,7 +632,7 @@ export async function splitVideo(file: Blob, partSeconds = 180, minLastSeconds =
   const parsed = await parse(file);
   const plan = planParts(parsed.durationSeconds, parsed.keyframeTimes, partSeconds, minLastSeconds);
   if (plan.parts.length <= 1) {
-    return [{ blob: file, start: 0, durationSeconds: parsed.durationSeconds, index: 0, count: 1 }];
+    return [{ blob: file, start: 0, durationSeconds: Math.round(parsed.durationSeconds), index: 0, count: 1 }];
   }
   return plan.parts.map((part, i) => {
     const built = buildPart(parsed, part.start, part.end, i === plan.parts.length - 1);

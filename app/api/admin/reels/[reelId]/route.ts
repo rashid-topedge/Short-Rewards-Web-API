@@ -162,7 +162,7 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
         synopsis: body.synopsis as string | undefined,
         videoUrl: body.videoUrl as string | undefined,
         thumbnailUrl: body.thumbnailUrl as string | undefined,
-        durationSeconds: body.durationSeconds !== undefined ? Number(body.durationSeconds) : undefined,
+        durationSeconds: body.durationSeconds !== undefined ? Math.max(0, Math.round(Number(body.durationSeconds) || 0)) : undefined,
         dramaId: body.dramaId !== undefined ? (body.dramaId ? Number(body.dramaId) : null) : undefined,
         episodeNumber:
           body.episodeNumber !== undefined ? (body.episodeNumber ? Number(body.episodeNumber) : null) : undefined,

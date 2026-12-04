@@ -112,7 +112,7 @@ export async function POST(req: NextRequest) {
       synopsis: body.synopsis,
       videoUrl: body.videoUrl,
       thumbnailUrl: body.thumbnailUrl,
-      durationSeconds: Number(body.durationSeconds) || 0,
+      durationSeconds: Math.max(0, Math.round(Number(body.durationSeconds) || 0)),
       dramaId: body.dramaId ? Number(body.dramaId) : null,
       episodeNumber: body.episodeNumber ? Number(body.episodeNumber) : null,
       tags,

@@ -86,7 +86,7 @@ export function reelChangesFromBody(body: Record<string, unknown>): ReelChanges 
     changes.thumbnailUrl = typeof body.thumbnailUrl === "string" ? body.thumbnailUrl : null;
   }
   if (body.durationSeconds !== undefined && Number.isFinite(Number(body.durationSeconds))) {
-    changes.durationSeconds = Number(body.durationSeconds);
+    changes.durationSeconds = Math.max(0, Math.round(Number(body.durationSeconds)));
   }
   if (body.dramaId !== undefined) changes.dramaId = body.dramaId ? Number(body.dramaId) : null;
   if (body.episodeNumber !== undefined) changes.episodeNumber = body.episodeNumber ? Number(body.episodeNumber) : null;

@@ -241,7 +241,7 @@ async function initDb(): Promise<DbApi> {
 
 // Bump this whenever `statements` below changes. On a cold start we read one
 // row instead of re-running ~40 DDL statements against Turso.
-const SCHEMA_VERSION = 20;
+const SCHEMA_VERSION = 21;
 
 async function createSchema(db: DbApi): Promise<void> {
   await db.run(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
@@ -625,6 +625,9 @@ async function createSchema(db: DbApi): Promise<void> {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, drama_id, ep)
     ) WITHOUT ROWID`,
+    // v21: normalize any existing decimal duration_seconds to integer seconds.
+    `UPDATE reels SET duration_seconds = CAST(ROUND(duration_seconds) AS INTEGER) WHERE duration_seconds IS NOT NULL AND duration_seconds != CAST(ROUND(duration_seconds) AS INTEGER)`,
+    `UPDATE episodes SET duration_seconds = CAST(ROUND(duration_seconds) AS INTEGER) WHERE duration_seconds IS NOT NULL AND duration_seconds != CAST(ROUND(duration_seconds) AS INTEGER)`,
   ];
 
   for (const sql of statements) {
@@ -798,7 +801,7 @@ function mapReelItem(row: ReelRow): ReelItem {
     synopsis: row.synopsis,
     videoUrl: row.video_url,
     thumbnailUrl: row.thumbnail_url,
-    durationSeconds: row.duration_seconds || 0,
+    durationSeconds: row.duration_seconds ? Math.round(row.duration_seconds) : 0,
     dramaId: row.drama_id,
     dramaTitle: row.drama_title || null,
     episodeNumber: row.episode_number,
@@ -1116,7 +1119,7 @@ export async function listEpisodes(dramaId: number, includeUnpublished = false):
     title: row.title ?? null,
     playUrl: row.url,
     thumbnailUrl: row.thumbnail_url ?? null,
-    durationSeconds: row.duration_seconds ?? null,
+    durationSeconds: row.duration_seconds !== null && row.duration_seconds !== undefined ? Math.round(row.duration_seconds) : null,
     viewCount: row.view_count ?? 0,
     likeCount: row.like_count ?? 0,
     isPublished: Boolean(row.is_published),
@@ -2241,7 +2244,7 @@ export async function getReelRewardInfo(
   );
   const reel = reelRows[0] as { duration_seconds: number | null } | undefined;
   if (!reel) return null;
-  const durationSeconds = reel.duration_seconds || 0;
+  const durationSeconds = reel.duration_seconds ? Math.round(reel.duration_seconds) : 0;
   return {
     durationSeconds,
     coins: reelCoinsForDuration(cfg.reel, durationSeconds),
@@ -2276,7 +2279,7 @@ export async function awardReelWatched(
       user,
     };
   }
-  const durationSeconds = reelRow.duration_seconds || 0;
+  const durationSeconds = reelRow.duration_seconds ? Math.round(reelRow.duration_seconds) : 0;
 
   const refuse = (code: ClaimCode, message: string, extra: { retryAfterSeconds?: number; limitReason?: "LIMIT" } = {}) => {
     throw new ClaimRejected({ success: false, code, message, coinsEarned: 0, newCoinsBalance: 0, ...extra });
@@ -3211,7 +3214,7 @@ export async function saveEpisodeAdmin(dramaId: number, ep: number, input: Episo
     const next = {
       title: title === undefined ? old?.title ?? null : title,
       thumb: thumb === undefined ? old?.thumbnail_url ?? null : thumb,
-      duration: duration === undefined ? old?.duration_seconds ?? null : duration,
+      duration: duration === undefined ? (old?.duration_seconds !== null && old?.duration_seconds !== undefined ? Math.round(old.duration_seconds) : null) : duration,
       published: input.isPublished === undefined ? (old ? old.is_published : 1) : input.isPublished ? 1 : 0,
     };
     await tx.run(
@@ -3396,7 +3399,7 @@ export async function createReelAdmin(data: {
       data.synopsis?.trim() || null,
       data.videoUrl.trim(),
       data.thumbnailUrl?.trim() || null,
-      data.durationSeconds ?? 0,
+      Math.max(0, Math.round(Number(data.durationSeconds) || 0)),
       data.dramaId ?? null,
       data.episodeNumber ?? null,
       tagsJson,
@@ -3467,7 +3470,7 @@ export async function updateReelAdmin(
   }
   if (data.durationSeconds !== undefined) {
     updates.push("duration_seconds = ?");
-    params.push(data.durationSeconds);
+    params.push(Math.max(0, Math.round(Number(data.durationSeconds) || 0)));
   }
   if (data.dramaId !== undefined) {
     updates.push("drama_id = ?");
@@ -4947,7 +4950,7 @@ function reelChangeAssignments(changes: ReelChanges): { sets: string[]; params: 
   }
   if (changes.durationSeconds !== undefined) {
     sets.push("duration_seconds = ?");
-    params.push(changes.durationSeconds);
+    params.push(Math.max(0, Math.round(Number(changes.durationSeconds) || 0)));
   }
   if (changes.dramaId !== undefined) {
     sets.push("drama_id = ?");
@@ -5035,7 +5038,7 @@ export async function moderatorEditReel(
         tags: row.tags_json ? (JSON.parse(row.tags_json) as string[]) : [],
         videoUrl: row.video_url,
         thumbnailUrl: row.thumbnail_url ?? null,
-        durationSeconds: row.duration_seconds ?? 0,
+        durationSeconds: row.duration_seconds ? Math.round(row.duration_seconds) : 0,
         dramaId: row.drama_id ?? null,
         episodeNumber: row.episode_number ?? null,
       };
