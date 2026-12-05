@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { BarChart3, Calendar, Clock, Film, RefreshCw, Search, Tv2, Users, Video, X } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { AlertCircle, BarChart3, Calendar, Clock, Film, Loader2, RefreshCw, Search, Tv2, Users, Video, X } from "lucide-react";
 
 type ModeratorUploadStat = {
   moderatorId: number;
@@ -23,6 +23,21 @@ type ModeratorUploadStat = {
   totalDurationSeconds: number;
 };
 
+type ModeratorUploadedVideo = {
+  type: "reel" | "drama";
+  id: string;
+  title: string;
+  dramaId: number | null;
+  dramaTitle: string | null;
+  ep: number | null;
+  durationSeconds: number;
+  isPublished: boolean;
+  uploadedAt: number;
+  actorId: string;
+  moderatorName: string;
+  moderatorUsername: string;
+};
+
 type UploadStatsResponse = {
   summary: {
     moderatorCount: number;
@@ -39,6 +54,8 @@ type UploadStatsResponse = {
     totalDurationSeconds: number;
   };
   items: ModeratorUploadStat[];
+  videos?: ModeratorUploadedVideo[];
+  videosTruncated?: boolean;
   timezone?: string;
 };
 
@@ -73,6 +90,22 @@ function formatExactUnits(totalSeconds: number): string {
   return `${s.toLocaleString()}s · ${mins}m · ${hrs}h`;
 }
 
+function formatUploadedAt(ms: number, timeZone?: string): string {
+  if (!ms) return "—";
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: timeZone || undefined,
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toLocaleString();
+  }
+}
+
 export default function UploadStatsPage() {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -81,6 +114,7 @@ export default function UploadStatsPage() {
   const [data, setData] = useState<UploadStatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQuery(query.trim()), 250);
@@ -88,6 +122,10 @@ export default function UploadStatsPage() {
   }, [query]);
 
   const loadStats = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
@@ -96,23 +134,32 @@ export default function UploadStatsPage() {
       if (fromDate) params.set("from", fromDate);
       if (toDate) params.set("to", toDate);
       const qs = params.toString();
-      const res = await fetch(`/api/admin/upload-stats${qs ? `?${qs}` : ""}`, { cache: "no-store" });
-      const body = await res.json();
+      const res = await fetch(`/api/admin/upload-stats${qs ? `?${qs}` : ""}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const body = await res.json().catch(() => null);
       if (!res.ok) {
-        setError(body?.error || "Failed to load upload stats");
+        setError(body?.error || `Failed to load upload stats (HTTP ${res.status})`);
         return;
       }
       setData(body);
-    } catch {
-      setError("Network error while loading upload stats");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      setError(err instanceof Error ? err.message : "Network error while loading upload stats");
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        setLoading(false);
+      }
     }
   }, [debouncedQuery, fromDate, toDate]);
 
   useEffect(() => {
     loadStats();
+    return () => abortRef.current?.abort();
   }, [loadStats]);
+
+  const isSearching = loading || query.trim() !== debouncedQuery;
 
   const applyPreset = (preset: "today" | "7d" | "30d" | "month" | "all") => {
     if (preset === "all") {
@@ -237,6 +284,12 @@ export default function UploadStatsPage() {
               {p.label}
             </button>
           ))}
+          {isSearching && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] font-medium text-rose-300">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              {debouncedQuery || query.trim() ? "Searching..." : "Loading..."}
+            </span>
+          )}
           {data?.timezone && (
             <span className="ml-auto text-[10px] text-neutral-500 font-mono">TZ: {data.timezone}</span>
           )}
@@ -245,8 +298,18 @@ export default function UploadStatsPage() {
 
       {/* Error */}
       {error && (
-        <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-300">
-          {error}
+        <div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadStats}
+            className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0 transition"
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -311,7 +374,7 @@ export default function UploadStatsPage() {
       </div>
 
       {/* Breakdown Table */}
-      <div className="rounded-2xl bg-[#0e131f] border border-[#1d273a] overflow-hidden">
+      <div className={`rounded-2xl bg-[#0e131f] border border-[#1d273a] overflow-hidden transition-opacity ${isSearching ? "opacity-60" : ""}`}>
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -392,6 +455,106 @@ export default function UploadStatsPage() {
           </table>
         </div>
       </div>
+
+      {/* Videos Uploaded in Period (shown when searching by moderator name) */}
+      {debouncedQuery && (
+        <div className={`rounded-2xl bg-[#0e131f] border border-[#1d273a] overflow-hidden transition-opacity ${isSearching ? "opacity-60" : ""}`}>
+          <div className="px-4 py-3.5 border-b border-[#1d273a] bg-[#121826] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                <Film className="w-4 h-4 text-rose-400" />
+                Videos Uploaded by &ldquo;{debouncedQuery}&rdquo;
+              </h2>
+              <p className="text-[11px] text-neutral-400 mt-0.5">
+                {fromDate || toDate
+                  ? `Filtered from ${fromDate || "beginning"} to ${toDate || "today"} (including drafts)`
+                  : "All time (including drafts)"}
+              </p>
+            </div>
+            <div className="text-xs text-neutral-400">
+              {data?.videos ? (
+                <span>
+                  {data.videos.length} {data.videos.length === 1 ? "video" : "videos"}
+                  {data.videosTruncated ? " (showing latest 200)" : ""}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#1d273a] bg-[#101521] text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+                  <th className="py-3 px-4">Type</th>
+                  <th className="py-3 px-4">Title</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 px-4">Uploaded By</th>
+                  <th className="py-3 px-4 text-right">Length</th>
+                  <th className="py-3 px-4 text-right">Uploaded At</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#1a2234] text-sm">
+                {loading && !data?.videos ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-xs text-neutral-500">
+                      Loading uploaded videos...
+                    </td>
+                  </tr>
+                ) : !data?.videos || data.videos.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-xs text-neutral-500">
+                      No videos uploaded by matching moderators in this time period.
+                    </td>
+                  </tr>
+                ) : (
+                  data.videos.map((v) => (
+                    <tr key={v.id} className="hover:bg-[#141b2b]/60 transition-colors">
+                      <td className="py-3 px-4">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            v.type === "reel"
+                              ? "bg-purple-500/15 text-purple-300 border-purple-500/30"
+                              : "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                          }`}
+                        >
+                          {v.type === "reel" ? <Video className="w-3 h-3" /> : <Tv2 className="w-3 h-3" />}
+                          {v.type === "reel" ? "Reel" : "Drama"}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-medium text-white max-w-md truncate" title={v.title}>
+                        {v.title}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            v.isPublished
+                              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                              : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                          }`}
+                        >
+                          {v.isPublished ? "Published" : "Draft"}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="text-xs text-neutral-200">{v.moderatorName}</span>
+                        {v.moderatorUsername && (
+                          <span className="ml-1.5 text-[11px] text-neutral-500 font-mono">@{v.moderatorUsername}</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs text-amber-300">
+                        {formatHms(v.durationSeconds)}
+                      </td>
+                      <td className="py-3 px-4 text-right text-xs text-neutral-400 whitespace-nowrap">
+                        {formatUploadedAt(v.uploadedAt, data.timezone)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

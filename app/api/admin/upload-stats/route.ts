@@ -78,6 +78,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "'from' date cannot be after 'to' date" }, { status: 400 });
   }
 
-  const data = await getModeratorUploadStats({ query, fromMs, toMs });
-  return NextResponse.json({ ...data, timezone: APP_TIMEZONE });
+  try {
+    const data = await getModeratorUploadStats({ query, fromMs, toMs });
+    return NextResponse.json({ ...data, timezone: APP_TIMEZONE });
+  } catch (err) {
+    console.error("Failed to load moderator upload stats:", err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to load upload stats" },
+      { status: 500 }
+    );
+  }
 }
