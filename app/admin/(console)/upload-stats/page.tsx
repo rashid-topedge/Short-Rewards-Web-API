@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { BarChart3, Calendar, Film, RefreshCw, Search, Tv2, Users, Video, X } from "lucide-react";
+import { BarChart3, Calendar, Clock, Film, RefreshCw, Search, Tv2, Users, Video, X } from "lucide-react";
 
 type ModeratorUploadStat = {
   moderatorId: number;
@@ -18,6 +18,9 @@ type ModeratorUploadStat = {
   dramasDraftCount: number;
   totalVideos: number;
   totalDraftVideos: number;
+  reelsDurationSeconds: number;
+  dramaDurationSeconds: number;
+  totalDurationSeconds: number;
 };
 
 type UploadStatsResponse = {
@@ -31,6 +34,9 @@ type UploadStatsResponse = {
     totalDramasDraft: number;
     totalVideos: number;
     totalDraftVideos: number;
+    totalReelsDurationSeconds: number;
+    totalDramaDurationSeconds: number;
+    totalDurationSeconds: number;
   };
   items: ModeratorUploadStat[];
   timezone?: string;
@@ -50,6 +56,21 @@ function isoMonthStart(): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   return `${y}-${m}-01`;
+}
+
+function formatHms(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds));
+  const hours = Math.floor(s / 3600);
+  const minutes = Math.floor((s % 3600) / 60);
+  const seconds = s % 60;
+  return `${hours}h ${minutes}m ${seconds}s`;
+}
+
+function formatExactUnits(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds));
+  const mins = (s / 60).toFixed(1);
+  const hrs = (s / 3600).toFixed(2);
+  return `${s.toLocaleString()}s · ${mins}m · ${hrs}h`;
 }
 
 export default function UploadStatsPage() {
@@ -230,7 +251,7 @@ export default function UploadStatsPage() {
       )}
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="p-4 rounded-2xl bg-[#0e131f] border border-[#1d273a]">
           <div className="flex items-center justify-between text-xs text-neutral-400">
             <span>Moderators</span>
@@ -247,7 +268,7 @@ export default function UploadStatsPage() {
           </div>
           <p className="text-2xl font-bold text-white mt-2">{summary?.totalReels ?? "—"}</p>
           <p className="text-[11px] text-neutral-500 mt-1">
-            {summary ? `${summary.totalReelsDraft} in draft` : "—"}
+            {summary ? `${summary.totalReelsDraft} in draft · ${formatHms(summary.totalReelsDurationSeconds)}` : "—"}
           </p>
         </div>
 
@@ -259,7 +280,7 @@ export default function UploadStatsPage() {
           <p className="text-2xl font-bold text-white mt-2">{summary?.totalDramaVideos ?? "—"}</p>
           <p className="text-[11px] text-neutral-500 mt-1">
             {summary
-              ? `${summary.totalDramaVideosDraft} in draft · ${summary.totalDramas} series`
+              ? `${summary.totalDramaVideosDraft} in draft · ${summary.totalDramas} series · ${formatHms(summary.totalDramaDurationSeconds)}`
               : "—"}
           </p>
         </div>
@@ -274,6 +295,19 @@ export default function UploadStatsPage() {
             {summary ? `${summary.totalDraftVideos} in draft` : "—"}
           </p>
         </div>
+
+        <div className="p-4 rounded-2xl bg-[#0e131f] border border-[#1d273a]">
+          <div className="flex items-center justify-between text-xs text-neutral-400">
+            <span>Total Length</span>
+            <Clock className="w-4 h-4 text-amber-400" />
+          </div>
+          <p className="text-xl font-bold text-amber-300 mt-2">
+            {summary ? formatHms(summary.totalDurationSeconds) : "—"}
+          </p>
+          <p className="text-[11px] text-neutral-500 mt-1">
+            {summary ? formatExactUnits(summary.totalDurationSeconds) : "—"}
+          </p>
+        </div>
       </div>
 
       {/* Breakdown Table */}
@@ -286,18 +320,19 @@ export default function UploadStatsPage() {
                 <th className="py-3.5 px-4 text-right">Reels Videos</th>
                 <th className="py-3.5 px-4 text-right">Drama Videos</th>
                 <th className="py-3.5 px-4 text-right">Total Videos</th>
+                <th className="py-3.5 px-4 text-right">Overall Length</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1a2234] text-sm">
               {loading && items.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-10 text-center text-xs text-neutral-500">
+                  <td colSpan={5} className="py-10 text-center text-xs text-neutral-500">
                     Loading upload stats...
                   </td>
                 </tr>
               ) : items.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-10 text-center text-xs text-neutral-500">
+                  <td colSpan={5} className="py-10 text-center text-xs text-neutral-500">
                     No moderators matched your filter.
                   </td>
                 </tr>
@@ -323,16 +358,17 @@ export default function UploadStatsPage() {
 
                     <td className="py-3.5 px-4 text-right">
                       <span className="font-bold text-purple-300">{row.reelsCount}</span>
-                      {row.reelsDraftCount > 0 && (
-                        <p className="text-[11px] text-neutral-500">{row.reelsDraftCount} draft</p>
-                      )}
+                      <p className="text-[11px] text-neutral-500">
+                        {row.reelsDraftCount > 0 ? `${row.reelsDraftCount} draft · ` : ""}
+                        {formatHms(row.reelsDurationSeconds)}
+                      </p>
                     </td>
 
                     <td className="py-3.5 px-4 text-right">
                       <span className="font-bold text-rose-300">{row.dramaVideosCount}</span>
                       <p className="text-[11px] text-neutral-500">
                         {row.dramaVideosDraftCount > 0 ? `${row.dramaVideosDraftCount} draft · ` : ""}
-                        {row.dramasCount} {row.dramasCount === 1 ? "series" : "series"}
+                        {row.dramasCount} series · {formatHms(row.dramaDurationSeconds)}
                       </p>
                     </td>
 
@@ -341,6 +377,13 @@ export default function UploadStatsPage() {
                       {row.totalDraftVideos > 0 && (
                         <p className="text-[11px] text-neutral-500">{row.totalDraftVideos} draft</p>
                       )}
+                    </td>
+
+                    <td className="py-3.5 px-4 text-right">
+                      <span className="font-bold text-amber-300">{formatHms(row.totalDurationSeconds)}</span>
+                      <p className="text-[11px] text-neutral-500 font-mono">
+                        {formatExactUnits(row.totalDurationSeconds)}
+                      </p>
                     </td>
                   </tr>
                 ))

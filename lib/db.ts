@@ -5630,6 +5630,9 @@ export type ModeratorUploadStat = {
   dramasDraftCount: number;
   totalVideos: number;
   totalDraftVideos: number;
+  reelsDurationSeconds: number;
+  dramaDurationSeconds: number;
+  totalDurationSeconds: number;
 };
 
 export type ModeratorUploadStatsResult = {
@@ -5643,6 +5646,9 @@ export type ModeratorUploadStatsResult = {
     totalDramasDraft: number;
     totalVideos: number;
     totalDraftVideos: number;
+    totalReelsDurationSeconds: number;
+    totalDramaDurationSeconds: number;
+    totalDurationSeconds: number;
   };
   items: ModeratorUploadStat[];
 };
@@ -5698,22 +5704,24 @@ export async function getModeratorUploadStats(options: {
     db.all(
       `SELECT created_by_id AS actor_id,
               COUNT(*) AS total_count,
-              SUM(CASE WHEN is_published = 0 THEN 1 ELSE 0 END) AS draft_count
+              SUM(CASE WHEN is_published = 0 THEN 1 ELSE 0 END) AS draft_count,
+              SUM(COALESCE(duration_seconds, 0)) AS total_duration
        FROM reels
        WHERE created_by_id LIKE 'mod:%'${reelsDate.sql}
        GROUP BY created_by_id`,
       reelsDate.params
-    ) as Promise<{ actor_id: string; total_count: number; draft_count: number | null }[]>,
+    ) as Promise<{ actor_id: string; total_count: number; draft_count: number | null; total_duration: number | null }[]>,
     db.all(
       `SELECT COALESCE(e.created_by_id, d.created_by_id) AS actor_id,
               COUNT(*) AS total_count,
-              SUM(CASE WHEN e.is_published = 0 OR COALESCE(d.is_published, 0) = 0 THEN 1 ELSE 0 END) AS draft_count
+              SUM(CASE WHEN e.is_published = 0 OR COALESCE(d.is_published, 0) = 0 THEN 1 ELSE 0 END) AS draft_count,
+              SUM(COALESCE(e.duration_seconds, 0)) AS total_duration
        FROM episodes e
        LEFT JOIN dramas d ON d.drama_id = e.drama_id
        WHERE COALESCE(e.created_by_id, d.created_by_id) LIKE 'mod:%'${episodesDate.sql}
        GROUP BY COALESCE(e.created_by_id, d.created_by_id)`,
       episodesDate.params
-    ) as Promise<{ actor_id: string; total_count: number; draft_count: number | null }[]>,
+    ) as Promise<{ actor_id: string; total_count: number; draft_count: number | null; total_duration: number | null }[]>,
     db.all(
       `SELECT created_by_id AS actor_id,
               COUNT(*) AS total_count,
@@ -5725,10 +5733,14 @@ export async function getModeratorUploadStats(options: {
     ) as Promise<{ actor_id: string; total_count: number; draft_count: number | null }[]>,
   ]);
 
-  const toMap = (rows: { actor_id: string; total_count: number; draft_count: number | null }[]) => {
-    const map = new Map<string, { total: number; draft: number }>();
+  const toMap = (rows: { actor_id: string; total_count: number; draft_count: number | null; total_duration?: number | null }[]) => {
+    const map = new Map<string, { total: number; draft: number; duration: number }>();
     for (const r of rows) {
-      map.set(r.actor_id, { total: Number(r.total_count) || 0, draft: Number(r.draft_count) || 0 });
+      map.set(r.actor_id, {
+        total: Number(r.total_count) || 0,
+        draft: Number(r.draft_count) || 0,
+        duration: Math.round(Number(r.total_duration) || 0),
+      });
     }
     return map;
   };
@@ -5739,9 +5751,9 @@ export async function getModeratorUploadStats(options: {
 
   const items: ModeratorUploadStat[] = filteredMods.map((m) => {
     const actorId = `mod:${m.id}`;
-    const reels = reelMap.get(actorId) ?? { total: 0, draft: 0 };
-    const episodes = episodeMap.get(actorId) ?? { total: 0, draft: 0 };
-    const dramas = dramaMap.get(actorId) ?? { total: 0, draft: 0 };
+    const reels = reelMap.get(actorId) ?? { total: 0, draft: 0, duration: 0 };
+    const episodes = episodeMap.get(actorId) ?? { total: 0, draft: 0, duration: 0 };
+    const dramas = dramaMap.get(actorId) ?? { total: 0, draft: 0, duration: 0 };
     return {
       moderatorId: m.id,
       actorId,
@@ -5757,6 +5769,9 @@ export async function getModeratorUploadStats(options: {
       dramasDraftCount: dramas.draft,
       totalVideos: reels.total + episodes.total,
       totalDraftVideos: reels.draft + episodes.draft,
+      reelsDurationSeconds: reels.duration,
+      dramaDurationSeconds: episodes.duration,
+      totalDurationSeconds: reels.duration + episodes.duration,
     };
   });
 
@@ -5773,6 +5788,9 @@ export async function getModeratorUploadStats(options: {
       totalDramasDraft: acc.totalDramasDraft + item.dramasDraftCount,
       totalVideos: acc.totalVideos + item.totalVideos,
       totalDraftVideos: acc.totalDraftVideos + item.totalDraftVideos,
+      totalReelsDurationSeconds: acc.totalReelsDurationSeconds + item.reelsDurationSeconds,
+      totalDramaDurationSeconds: acc.totalDramaDurationSeconds + item.dramaDurationSeconds,
+      totalDurationSeconds: acc.totalDurationSeconds + item.totalDurationSeconds,
     }),
     {
       moderatorCount: 0,
@@ -5784,6 +5802,9 @@ export async function getModeratorUploadStats(options: {
       totalDramasDraft: 0,
       totalVideos: 0,
       totalDraftVideos: 0,
+      totalReelsDurationSeconds: 0,
+      totalDramaDurationSeconds: 0,
+      totalDurationSeconds: 0,
     }
   );
 
