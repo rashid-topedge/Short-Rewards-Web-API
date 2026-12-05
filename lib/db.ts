@@ -1037,7 +1037,7 @@ export async function listDramas(options?: { cursor?: number; limit?: number; qu
   const query = options?.query?.trim();
   const tag = options?.tag?.trim();
 
-  const columns = `d.drama_id, d.slug, d.title, d.cover, d.play_count, d.episode_count, d.latest_episode_label,
+  const columns = `d.drama_id, d.slug, d.title, d.cover, d.play_count, CASE WHEN d.episode_count > 0 THEN d.episode_count ELSE (SELECT COUNT(*) FROM reels r WHERE r.drama_id = d.drama_id AND r.is_published = 1) END AS episode_count, d.latest_episode_label,
     d.is_published, d.tags_json`;
   // With ?tag=, walk the drama_tags index (tag, drama_id) newest-first; otherwise the dramas table.
   let sql = tag
@@ -1075,7 +1075,7 @@ export async function listDramas(options?: { cursor?: number; limit?: number; qu
 export async function getDrama(dramaId: number, includeUnpublished = false): Promise<DramaDetail | null> {
   const db = await getDb();
   let sql = `
-    SELECT drama_id, slug, title, cover, synopsis, tags_json, play_count, like_count, episode_count, latest_episode_label, is_published
+    SELECT drama_id, slug, title, cover, synopsis, tags_json, play_count, like_count, CASE WHEN ? = 1 THEN episode_count WHEN episode_count > 0 THEN episode_count ELSE (SELECT COUNT(*) FROM reels r WHERE r.drama_id = dramas.drama_id AND r.is_published = 1) END AS episode_count, latest_episode_label, is_published
     FROM dramas
     WHERE drama_id = ?
   `;
@@ -1083,7 +1083,7 @@ export async function getDrama(dramaId: number, includeUnpublished = false): Pro
     sql += ` AND is_published = 1`;
   }
 
-  const row = await db.get(sql, [dramaId]) as DramaDetailRow | undefined;
+  const row = await db.get(sql, [includeUnpublished ? 1 : 0, dramaId]) as DramaDetailRow | undefined;
   if (!row) return null;
 
   return {
@@ -1114,6 +1114,9 @@ export async function listEpisodes(dramaId: number, includeUnpublished = false):
   sql += ` ORDER BY ep ASC`;
 
   const rows = await db.all(sql, [dramaId]) as EpisodeRow[];
+  if (rows.length === 0 && !includeUnpublished) {
+    return (await listFallbackReelEpisodes(dramaId)).map((r) => r.item);
+  }
   return rows.map((row) => ({
     ep: row.ep,
     title: row.title ?? null,
@@ -6078,8 +6081,79 @@ export async function setUserEpisodeLike(
   });
 }
 
+async function listFallbackReelEpisodes(
+  dramaId: number
+): Promise<{ ep: number; reelId: number; item: EpisodeItem }[]> {
+  const db = await getDb();
+  const rows = (await db.all(
+    `SELECT reel_id, title, video_url, thumbnail_url, duration_seconds, episode_number, view_count, like_count
+     FROM reels
+     WHERE drama_id = ? AND is_published = 1
+     ORDER BY CASE WHEN episode_number IS NULL THEN 1 ELSE 0 END ASC, episode_number ASC, reel_id ASC`,
+    [dramaId]
+  )) as {
+    reel_id: number;
+    title: string;
+    video_url: string;
+    thumbnail_url: string | null;
+    duration_seconds: number | null;
+    episode_number: number | null;
+    view_count: number | null;
+    like_count: number | null;
+  }[];
+
+  const usedEps = new Set<number>();
+  let nextEp = 1;
+  return rows.map((row) => {
+    const candidate = row.episode_number;
+    let ep: number;
+    if (candidate !== null && Number.isInteger(candidate) && candidate > 0 && !usedEps.has(candidate)) {
+      ep = candidate;
+    } else {
+      while (usedEps.has(nextEp)) nextEp++;
+      ep = nextEp++;
+    }
+    usedEps.add(ep);
+    return {
+      ep,
+      reelId: row.reel_id,
+      item: {
+        ep,
+        title: row.title ?? null,
+        playUrl: row.video_url,
+        thumbnailUrl: row.thumbnail_url ?? null,
+        durationSeconds: row.duration_seconds !== null && row.duration_seconds !== undefined ? Math.round(row.duration_seconds) : null,
+        viewCount: row.view_count ?? 0,
+        likeCount: row.like_count ?? 0,
+        isPublished: true,
+      },
+    };
+  });
+}
+
+/** Resolves a fallback reel ID for a drama with 0 published episodes, or null if real episodes exist / not found. */
+export async function resolveFallbackReelId(dramaId: number, ep: number): Promise<number | null> {
+  const db = await getDb();
+  const hasReal = await db.get("SELECT 1 FROM episodes WHERE drama_id = ? AND is_published = 1 LIMIT 1", [dramaId]);
+  if (hasReal) return null;
+  const fallback = await listFallbackReelEpisodes(dramaId);
+  return fallback.find((r) => r.ep === ep)?.reelId ?? null;
+}
+
 export async function likedEpisodeNumbers(userId: string, dramaId: number): Promise<Set<number>> {
   const db = await getDb();
+  const hasReal = await db.get("SELECT 1 FROM episodes WHERE drama_id = ? AND is_published = 1 LIMIT 1", [dramaId]);
+  if (!hasReal) {
+    const fallback = await listFallbackReelEpisodes(dramaId);
+    if (fallback.length === 0) return new Set();
+    const reelIds = fallback.map((f) => f.reelId);
+    const likedReels = (await db.all(
+      `SELECT reel_id FROM user_reel_likes WHERE user_id = ? AND reel_id IN (${reelIds.map(() => "?").join(",")})`,
+      [userId, ...reelIds]
+    )) as { reel_id: number }[];
+    const likedSet = new Set(likedReels.map((r) => Number(r.reel_id)));
+    return new Set(fallback.filter((f) => likedSet.has(f.reelId)).map((f) => f.ep));
+  }
   const rows = (await db.all("SELECT ep FROM user_episode_likes WHERE user_id = ? AND drama_id = ?", [
     userId,
     dramaId,
