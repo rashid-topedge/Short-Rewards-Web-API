@@ -56,6 +56,10 @@ export async function GET(req: NextRequest) {
   const query = searchParams.get("q") || "";
   const fromParam = searchParams.get("from")?.trim() || "";
   const toParam = searchParams.get("to")?.trim() || "";
+  const pageParam = Number(searchParams.get("page") || "1");
+  const pageSizeParam = Number(searchParams.get("pageSize") || "50");
+  const videoPage = Number.isFinite(pageParam) && pageParam >= 1 ? Math.trunc(pageParam) : 1;
+  const videoPageSize = Number.isFinite(pageSizeParam) && pageSizeParam >= 10 ? Math.min(200, Math.trunc(pageSizeParam)) : 50;
 
   let fromMs: number | undefined;
   let toMs: number | undefined;
@@ -79,7 +83,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const data = await getModeratorUploadStats({ query, fromMs, toMs });
+    const data = await getModeratorUploadStats({ query, fromMs, toMs, videoPage, videoPageSize });
     return NextResponse.json({ ...data, timezone: APP_TIMEZONE });
   } catch (err) {
     console.error("Failed to load moderator upload stats:", err);

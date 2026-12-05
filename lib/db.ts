@@ -5667,7 +5667,12 @@ export type ModeratorUploadStatsResult = {
   };
   items: ModeratorUploadStat[];
   videos?: ModeratorUploadedVideo[];
-  videosTruncated?: boolean;
+  videoPagination?: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+  };
 };
 
 /**
@@ -5678,6 +5683,8 @@ export async function getModeratorUploadStats(options: {
   query?: string;
   fromMs?: number;
   toMs?: number;
+  videoPage?: number;
+  videoPageSize?: number;
 } = {}): Promise<ModeratorUploadStatsResult> {
   const db = await getDb();
   const q = options.query?.trim().toLowerCase() || "";
@@ -5826,105 +5833,92 @@ export async function getModeratorUploadStats(options: {
   );
 
   let videos: ModeratorUploadedVideo[] | undefined;
-  let videosTruncated = false;
+  let videoPagination: ModeratorUploadStatsResult["videoPagination"];
 
   if (q) {
-    if (items.length === 0) {
+    const pageSize = Math.min(200, Math.max(10, Math.trunc(options.videoPageSize || 50)));
+    const total = summary.totalVideos;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(totalPages, Math.max(1, Math.trunc(options.videoPage || 1)));
+    const offset = (page - 1) * pageSize;
+    videoPagination = { page, pageSize, total, totalPages };
+
+    if (items.length === 0 || total === 0) {
       videos = [];
     } else {
       const modByActor = new Map(items.map((m) => [m.actorId, m]));
       const actorIds = items.map((m) => m.actorId);
       const placeholders = actorIds.map(() => "?").join(",");
-      const MAX_VIDEOS = 200;
 
-      const [reelVideos, epVideos] = await Promise.all([
-        db.all(
-          `SELECT reel_id, title, duration_seconds, is_published, created_at, created_by_id
+      const rows = (await db.all(
+        `SELECT * FROM (
+           SELECT 'reel' AS type,
+                  ('reel:' || reel_id) AS id,
+                  title,
+                  NULL AS drama_id,
+                  NULL AS drama_title,
+                  NULL AS ep,
+                  COALESCE(duration_seconds, 0) AS duration_seconds,
+                  CASE WHEN is_published = 1 THEN 1 ELSE 0 END AS is_published,
+                  created_at AS uploaded_at,
+                  created_by_id AS actor_id
            FROM reels
            WHERE created_by_id IN (${placeholders})${reelsDate.sql}
-           ORDER BY created_at DESC
-           LIMIT ${MAX_VIDEOS + 1}`,
-          [...actorIds, ...reelsDate.params]
-        ) as Promise<
-          {
-            reel_id: number;
-            title: string;
-            duration_seconds: number | null;
-            is_published: number;
-            created_at: number;
-            created_by_id: string;
-          }[]
-        >,
-        db.all(
-          `SELECT e.drama_id, e.ep, e.title AS ep_title, d.title AS drama_title,
-                  e.duration_seconds, e.is_published AS ep_published, COALESCE(d.is_published, 0) AS drama_published,
-                  e.created_at, COALESCE(e.created_by_id, d.created_by_id) AS actor_id
+           UNION ALL
+           SELECT 'drama' AS type,
+                  ('ep:' || e.drama_id || ':' || e.ep) AS id,
+                  CASE
+                    WHEN e.title IS NOT NULL AND e.title != '' THEN COALESCE(d.title, 'Drama #' || e.drama_id) || ' · Ep ' || e.ep || ' — ' || e.title
+                    ELSE COALESCE(d.title, 'Drama #' || e.drama_id) || ' · Ep ' || e.ep
+                  END AS title,
+                  e.drama_id AS drama_id,
+                  COALESCE(d.title, 'Drama #' || e.drama_id) AS drama_title,
+                  e.ep AS ep,
+                  COALESCE(e.duration_seconds, 0) AS duration_seconds,
+                  CASE WHEN e.is_published = 1 AND COALESCE(d.is_published, 0) = 1 THEN 1 ELSE 0 END AS is_published,
+                  e.created_at AS uploaded_at,
+                  COALESCE(e.created_by_id, d.created_by_id) AS actor_id
            FROM episodes e
            LEFT JOIN dramas d ON d.drama_id = e.drama_id
            WHERE COALESCE(e.created_by_id, d.created_by_id) IN (${placeholders})${episodesDate.sql}
-           ORDER BY e.created_at DESC
-           LIMIT ${MAX_VIDEOS + 1}`,
-          [...actorIds, ...episodesDate.params]
-        ) as Promise<
-          {
-            drama_id: number;
-            ep: number;
-            ep_title: string | null;
-            drama_title: string | null;
-            duration_seconds: number | null;
-            ep_published: number;
-            drama_published: number;
-            created_at: number;
-            actor_id: string;
-          }[]
-        >,
-      ]);
+         )
+         ORDER BY uploaded_at DESC
+         LIMIT ? OFFSET ?`,
+        [...actorIds, ...reelsDate.params, ...actorIds, ...episodesDate.params, pageSize, offset]
+      )) as {
+        type: "reel" | "drama";
+        id: string;
+        title: string;
+        drama_id: number | null;
+        drama_title: string | null;
+        ep: number | null;
+        duration_seconds: number;
+        is_published: number;
+        uploaded_at: number;
+        actor_id: string;
+      }[];
 
-      const combined: ModeratorUploadedVideo[] = [];
-      for (const r of reelVideos) {
-        const mod = modByActor.get(r.created_by_id);
-        combined.push({
-          type: "reel",
-          id: `reel:${r.reel_id}`,
+      videos = rows.map((r) => {
+        const mod = modByActor.get(r.actor_id);
+        return {
+          type: r.type,
+          id: r.id,
           title: r.title,
-          dramaId: null,
-          dramaTitle: null,
-          ep: null,
+          dramaId: r.drama_id,
+          dramaTitle: r.drama_title,
+          ep: r.ep,
           durationSeconds: r.duration_seconds ? Math.round(r.duration_seconds) : 0,
           isPublished: r.is_published === 1,
-          uploadedAt: Number(r.created_at) || 0,
-          actorId: r.created_by_id,
-          moderatorName: mod?.displayName ?? r.created_by_id,
+          uploadedAt: Number(r.uploaded_at) || 0,
+          actorId: r.actor_id,
+          moderatorName: mod?.displayName ?? r.actor_id,
           moderatorUsername: mod?.username ?? "",
-        });
-      }
-      for (const e of epVideos) {
-        const mod = modByActor.get(e.actor_id);
-        const dramaLabel = e.drama_title || `Drama #${e.drama_id}`;
-        const epLabel = e.ep_title ? `${dramaLabel} · Ep ${e.ep} — ${e.ep_title}` : `${dramaLabel} · Ep ${e.ep}`;
-        combined.push({
-          type: "drama",
-          id: `ep:${e.drama_id}:${e.ep}`,
-          title: epLabel,
-          dramaId: e.drama_id,
-          dramaTitle: dramaLabel,
-          ep: e.ep,
-          durationSeconds: e.duration_seconds ? Math.round(e.duration_seconds) : 0,
-          isPublished: e.ep_published === 1 && e.drama_published === 1,
-          uploadedAt: Number(e.created_at) || 0,
-          actorId: e.actor_id,
-          moderatorName: mod?.displayName ?? e.actor_id,
-          moderatorUsername: mod?.username ?? "",
-        });
-      }
-
-      combined.sort((a, b) => b.uploadedAt - a.uploadedAt);
-      videosTruncated = combined.length > MAX_VIDEOS || reelVideos.length > MAX_VIDEOS || epVideos.length > MAX_VIDEOS;
-      videos = combined.slice(0, MAX_VIDEOS);
+        };
+      });
     }
   }
 
-  return { summary, items, ...(videos !== undefined ? { videos, videosTruncated } : {}) };
+  return { summary, items, ...(videos !== undefined ? { videos, videoPagination } : {}) };
 }
 
 

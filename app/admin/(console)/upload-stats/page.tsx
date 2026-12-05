@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, BarChart3, Calendar, Clock, Film, Loader2, RefreshCw, Search, Tv2, Users, Video, X } from "lucide-react";
+import { AlertCircle, BarChart3, Calendar, ChevronLeft, ChevronRight, Clock, Film, Loader2, RefreshCw, Search, Tv2, Users, Video, X } from "lucide-react";
 
 type ModeratorUploadStat = {
   moderatorId: number;
@@ -55,7 +55,12 @@ type UploadStatsResponse = {
   };
   items: ModeratorUploadStat[];
   videos?: ModeratorUploadedVideo[];
-  videosTruncated?: boolean;
+  videoPagination?: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+  };
   timezone?: string;
 };
 
@@ -111,13 +116,18 @@ export default function UploadStatsPage() {
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
+  const [videoPage, setVideoPage] = useState(1);
+  const [videoPageSize, setVideoPageSize] = useState(50);
   const [data, setData] = useState<UploadStatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    const t = setTimeout(() => {
+      setDebouncedQuery(query.trim());
+      setVideoPage(1);
+    }, 250);
     return () => clearTimeout(t);
   }, [query]);
 
@@ -130,7 +140,11 @@ export default function UploadStatsPage() {
     setError(null);
     try {
       const params = new URLSearchParams();
-      if (debouncedQuery) params.set("q", debouncedQuery);
+      if (debouncedQuery) {
+        params.set("q", debouncedQuery);
+        params.set("page", String(videoPage));
+        params.set("pageSize", String(videoPageSize));
+      }
       if (fromDate) params.set("from", fromDate);
       if (toDate) params.set("to", toDate);
       const qs = params.toString();
@@ -152,7 +166,7 @@ export default function UploadStatsPage() {
         setLoading(false);
       }
     }
-  }, [debouncedQuery, fromDate, toDate]);
+  }, [debouncedQuery, fromDate, toDate, videoPage, videoPageSize]);
 
   useEffect(() => {
     loadStats();
@@ -162,6 +176,7 @@ export default function UploadStatsPage() {
   const isSearching = loading || query.trim() !== debouncedQuery;
 
   const applyPreset = (preset: "today" | "7d" | "30d" | "month" | "all") => {
+    setVideoPage(1);
     if (preset === "all") {
       setFromDate("");
       setToDate("");
@@ -232,7 +247,10 @@ export default function UploadStatsPage() {
             <input
               type="date"
               value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                setVideoPage(1);
+              }}
               aria-label="From date"
               className="w-full px-3 py-2 rounded-xl bg-[#141b2b] border border-[#232f46] text-xs text-white focus:outline-none focus:border-rose-500"
             />
@@ -243,7 +261,10 @@ export default function UploadStatsPage() {
             <input
               type="date"
               value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
+              onChange={(e) => {
+                setToDate(e.target.value);
+                setVideoPage(1);
+              }}
               aria-label="To date"
               className="w-full px-3 py-2 rounded-xl bg-[#141b2b] border border-[#232f46] text-xs text-white focus:outline-none focus:border-rose-500"
             />
@@ -471,13 +492,32 @@ export default function UploadStatsPage() {
                   : "All time (including drafts)"}
               </p>
             </div>
-            <div className="text-xs text-neutral-400">
-              {data?.videos ? (
+            <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-400">
+              {data?.videoPagination ? (
                 <span>
-                  {data.videos.length} {data.videos.length === 1 ? "video" : "videos"}
-                  {data.videosTruncated ? " (showing latest 200)" : ""}
+                  {data.videoPagination.total === 0
+                    ? "0 videos"
+                    : `Showing ${(data.videoPagination.page - 1) * data.videoPagination.pageSize + 1}–${Math.min(
+                        data.videoPagination.page * data.videoPagination.pageSize,
+                        data.videoPagination.total
+                      )} of ${data.videoPagination.total.toLocaleString()} videos`}
                 </span>
               ) : null}
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-[11px] text-neutral-500">Per page</span>
+                <select
+                  value={videoPageSize}
+                  onChange={(e) => {
+                    setVideoPageSize(Number(e.target.value));
+                    setVideoPage(1);
+                  }}
+                  className="px-2 py-1 rounded-lg bg-[#141b2b] border border-[#232f46] text-xs text-white focus:outline-none focus:border-rose-500"
+                >
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                  <option value={200}>200</option>
+                </select>
+              </label>
             </div>
           </div>
 
@@ -553,6 +593,35 @@ export default function UploadStatsPage() {
               </tbody>
             </table>
           </div>
+
+          {data?.videoPagination && data.videoPagination.totalPages > 1 && (
+            <div className="px-4 py-3 border-t border-[#1d273a] bg-[#121826] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-neutral-400">
+                Page <span className="font-semibold text-white">{data.videoPagination.page}</span> of{" "}
+                <span className="font-semibold text-white">{data.videoPagination.totalPages}</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loading || data.videoPagination.page <= 1}
+                  onClick={() => setVideoPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#141b2b] hover:bg-[#1c263b] border border-[#232f46] text-neutral-200 font-semibold disabled:opacity-40 transition"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={loading || data.videoPagination.page >= data.videoPagination.totalPages}
+                  onClick={() => setVideoPage((p) => p + 1)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#141b2b] hover:bg-[#1c263b] border border-[#232f46] text-neutral-200 font-semibold disabled:opacity-40 transition"
+                >
+                  Next
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
