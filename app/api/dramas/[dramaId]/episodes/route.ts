@@ -1,6 +1,14 @@
 import { NextRequest } from "next/server";
-import { claimedEpisodeNumbers, getDrama, getRewardConfig, likedEpisodeNumbers, listEpisodes } from "@/lib/db";
+import {
+  claimedEpisodeNumbers,
+  claimedReelIds,
+  getDrama,
+  getRewardConfig,
+  likedEpisodeNumbers,
+  listEpisodes,
+} from "@/lib/db";
 import { signEpisodes } from "@/lib/dramaMedia";
+import { reelCoinsForDuration } from "@/lib/rewardConfig";
 import { authError, optionalUser } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
@@ -9,8 +17,9 @@ export const dynamic = "force-dynamic";
  * GET /api/dramas/:id/episodes
  *
  * Each episode: ep, title, playUrl, thumbnailUrl, durationSeconds, viewCount,
- * likeCount, and `rewardCoins`. With `Authorization: Bearer <accessToken>`
- * each also has `rewardClaimed` and `liked`.
+ * likeCount, and `rewardCoins`. When backed by a linked reel (drama has 0
+ * episodes), also includes `reelId` and uses reel reward tiers / `user_reel_rewards`.
+ * With `Authorization: Bearer <accessToken>` each also has `rewardClaimed` and `liked`.
  */
 export async function GET(
   request: NextRequest,
@@ -26,19 +35,45 @@ export async function GET(
   const userId = who?.userId;
 
   try {
-    const [drama, rewards, claimed, liked] = await Promise.all([
+    const [drama, rewards, rawEpisodes, liked] = await Promise.all([
       getDrama(id),
       getRewardConfig(),
-      userId ? claimedEpisodeNumbers(userId, id) : Promise.resolve(null),
+      listEpisodes(id),
       userId ? likedEpisodeNumbers(userId, id) : Promise.resolve(null),
     ]);
     if (!drama) return Response.json({ error: "Drama not found" }, { status: 404 });
-    const episodes = (await signEpisodes(await listEpisodes(id))).map((e) => ({
-      ...e,
-      rewardCoins: rewards.episode.coins,
-      ...(claimed ? { rewardClaimed: claimed.has(e.ep) } : {}),
-      ...(liked ? { liked: liked.has(e.ep) } : {}),
-    }));
+
+    const reelIds = rawEpisodes
+      .map((e) => e.reelId)
+      .filter((rid): rid is number => typeof rid === "number");
+    const hasNormalEpisodes = reelIds.length < rawEpisodes.length;
+
+    const [signed, claimedEps, claimedReels] = await Promise.all([
+      signEpisodes(rawEpisodes),
+      userId && hasNormalEpisodes ? claimedEpisodeNumbers(userId, id) : Promise.resolve(null),
+      userId && reelIds.length > 0 ? claimedReelIds(userId, reelIds) : Promise.resolve(null),
+    ]);
+
+    const episodes = signed.map((e) => {
+      const isReelBacked = typeof e.reelId === "number";
+      console.log("isReelBacked:", isReelBacked, "e.reelId:", e.reelId, "e.ep:", e.ep);
+      const rewardCoins = isReelBacked
+        ? reelCoinsForDuration(rewards.reel, e.durationSeconds ?? 0)
+        : rewards.episode.coins;
+      const rewardClaimed = userId
+        ? isReelBacked
+          ? Boolean(claimedReels?.has(e.reelId!))
+          : Boolean(claimedEps?.has(e.ep))
+        : undefined;
+
+      return {
+        ...e,
+        rewardCoins,
+        ...(userId ? { rewardClaimed } : {}),
+        ...(liked ? { liked: liked.has(e.ep) } : {}),
+      };
+    });
+
     return Response.json(
       { dramaId: id, episodes },
       {

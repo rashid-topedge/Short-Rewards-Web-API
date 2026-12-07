@@ -40,6 +40,8 @@ export type DramaDetail = {
 
 export type EpisodeItem = {
   ep: number;
+  /** Set when this episode is backed by a linked reel (drama has 0 episodes). */
+  reelId?: number;
   /** Optional episode title, e.g. "The Wedding". */
   title: string | null;
   playUrl: string | null;

@@ -198,6 +198,9 @@ async function initDb(): Promise<DbApi> {
   const url = process.env.TURSO_DATABASE_URL;
   const authToken = process.env.TURSO_AUTH_TOKEN;
 
+  console.log("TURSO_DATABASE_URL:", !!process.env.TURSO_DATABASE_URL);
+console.log("TURSO_AUTH_TOKEN:", !!process.env.TURSO_AUTH_TOKEN);
+
   if (!url || !authToken) {
     throw new Error(
       "Missing Turso credentials. Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in your environment."
@@ -1030,7 +1033,7 @@ export async function updateSystemSettings(updates: Partial<SystemSettings>): Pr
 // PUBLIC DRAMA APIS (Strictly Published Only)
 // ==========================================
 
-export async function listDramas(options?: { cursor?: number; limit?: number; query?: string; tag?: string }) {
+export async function listDramas(options?: { cursor?: number; limit?: number; query?: string; tag?: string, }) {
   const db = await getDb();
   const limit = Math.max(1, Math.min(options?.limit ?? 24, 60));
   const cursor = options?.cursor;
@@ -1043,7 +1046,8 @@ export async function listDramas(options?: { cursor?: number; limit?: number; qu
   let sql = tag
     ? `SELECT ${columns} FROM drama_tags t JOIN dramas d ON d.drama_id = t.drama_id
        WHERE t.tag = lower(?) AND d.is_published = 1`
-    : `SELECT ${columns} FROM dramas d WHERE d.is_published = 1`;
+    // : `SELECT ${columns} FROM dramas d WHERE d.is_published = 1`;
+    : `SELECT ${columns} FROM dramas d `;
   const params: unknown[] = tag ? [tag] : [];
   const idCol = tag ? "t.drama_id" : "d.drama_id";
 
@@ -1536,6 +1540,18 @@ export async function claimedEpisodeNumbers(userId: string, dramaId: number): Pr
 export async function hasClaimedReel(userId: string, reelId: number): Promise<boolean> {
   const db = await getDb();
   return Boolean(await db.get("SELECT 1 AS hit FROM user_reel_rewards WHERE user_id = ? AND reel_id = ?", [userId, reelId]));
+}
+
+/** Which of these reels the user has already been paid for. */
+export async function claimedReelIds(userId: string, reelIds: number[]): Promise<Set<number>> {
+  const ids = [...new Set(reelIds.filter((n) => Number.isInteger(n)))];
+  if (ids.length === 0) return new Set();
+  const db = await getDb();
+  const rows = (await db.all(
+    `SELECT reel_id FROM user_reel_rewards WHERE user_id = ? AND reel_id IN (${ids.map(() => "?").join(",")})`,
+    [userId, ...ids]
+  )) as { reel_id: number }[];
+  return new Set(rows.map((r) => Number(r.reel_id)));
 }
 
 // ==========================================
@@ -6119,6 +6135,7 @@ async function listFallbackReelEpisodes(
       reelId: row.reel_id,
       item: {
         ep,
+        reelId: row.reel_id,
         title: row.title ?? null,
         playUrl: row.video_url,
         thumbnailUrl: row.thumbnail_url ?? null,

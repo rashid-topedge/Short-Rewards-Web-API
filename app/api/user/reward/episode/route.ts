@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { awardEpisodeWatched } from "@/lib/db";
+import { awardEpisodeWatched, awardReelWatched, resolveFallbackReelId } from "@/lib/db";
 import { claimResponse, readClaimId } from "@/lib/claimHttp";
 import { requireUser } from "@/lib/userAuth";
 
 /**
- * POST /api/user/reward/episode[?lite=1]   { dramaId, ep, claimId? }
+ * POST /api/user/reward/episode[?lite=1]   { dramaId, ep, watchToken?, claimId? }
  * Each episode pays once per user, from any device.
+ * If the drama has 0 episodes and falls back to linked reels, routes the claim
+ * to the underlying reel reward (`awardReelWatched`) so `reelId` rules apply.
  * 200 granted (or `replayed: true`), 409 ALREADY_CLAIMED.
  */
 export async function POST(req: NextRequest) {
@@ -25,6 +27,17 @@ export async function POST(req: NextRequest) {
     }
 
     const includeTransactions = new URL(req.url).searchParams.get("lite") !== "1";
+    const fallbackReelId = await resolveFallbackReelId(dramaId, ep);
+    if (fallbackReelId !== null) {
+      const watchToken = typeof body?.watchToken === "string" ? body.watchToken : undefined;
+      const result = await awardReelWatched(auth.userId, fallbackReelId, {
+        includeTransactions,
+        claimId,
+        watchToken,
+      });
+      return claimResponse(result);
+    }
+
     const result = await awardEpisodeWatched(auth.userId, dramaId, ep, { includeTransactions, claimId });
     return claimResponse(result);
   } catch (err: unknown) {
