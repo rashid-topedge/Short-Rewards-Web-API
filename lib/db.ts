@@ -1046,8 +1046,8 @@ export async function listDramas(options?: { cursor?: number; limit?: number; qu
   let sql = tag
     ? `SELECT ${columns} FROM drama_tags t JOIN dramas d ON d.drama_id = t.drama_id
        WHERE t.tag = lower(?) AND d.is_published = 1`
-    // : `SELECT ${columns} FROM dramas d WHERE d.is_published = 1`;
-    : `SELECT ${columns} FROM dramas d `;
+    : `SELECT ${columns} FROM dramas d WHERE d.is_published = 1`;
+    
   const params: unknown[] = tag ? [tag] : [];
   const idCol = tag ? "t.drama_id" : "d.drama_id";
 
