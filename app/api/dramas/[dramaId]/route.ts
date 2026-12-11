@@ -1,14 +1,14 @@
-import { NextRequest, NextResponse, after } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import {
   decrementDramaLikes,
   getDrama,
   hasUserLikedDrama,
+  incrementDramaViews,
   incrementDramaLikes,
   setUserDramaLike,
 } from "@/lib/db";
 import { signDramaDetail } from "@/lib/dramaMedia";
 import { authError, optionalUser } from "@/lib/userAuth";
-import { dramaViewsFlushDue, flushDramaViews, recordDramaView } from "@/lib/viewCounter";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +26,9 @@ export async function GET(
   const userId = who?.userId;
 
   try {
+    const incremented = await incrementDramaViews(id);
+    if (incremented === null) return Response.json({ error: "Drama not found" }, { status: 404 });
+
     const [drama, liked] = await Promise.all([
       getDrama(id),
       userId ? hasUserLikedDrama(userId, id) : Promise.resolve(undefined),
@@ -36,7 +39,7 @@ export async function GET(
       { ...signed, ...(userId ? { liked: Boolean(liked) } : {}) },
       {
         headers: {
-          "Cache-Control": userId ? "private, no-store" : "public, s-maxage=60, stale-while-revalidate=300",
+          "Cache-Control": "no-store",
         },
       }
     );
@@ -49,7 +52,7 @@ export async function GET(
 /**
  * POST /api/dramas/:dramaId { action: "view" | "like" | "unlike" }
  *
- * - view: increments `playCount` (buffered in memory via lib/viewCounter.ts).
+ * - view: increments and returns the persisted `playCount`.
  * - like / unlike: with Bearer token, deduplicated per user (`liked`, `likeCount`);
  *   without token (legacy), increments/decrements `likeCount` directly.
  */
@@ -67,11 +70,9 @@ export async function POST(
     const body = await request.json().catch(() => ({}));
 
     if (body?.action === "view") {
-      const drama = await getDrama(id);
-      if (!drama) return NextResponse.json({ error: "Drama not found" }, { status: 404 });
-      recordDramaView(id);
-      if (dramaViewsFlushDue()) after(() => flushDramaViews());
-      return NextResponse.json({ success: true, message: "View recorded" });
+      const playCount = await incrementDramaViews(id);
+      if (playCount === null) return NextResponse.json({ error: "Drama not found" }, { status: 404 });
+      return NextResponse.json({ success: true, message: "View recorded", playCount });
     }
 
     if (body?.action !== "like" && body?.action !== "unlike") {

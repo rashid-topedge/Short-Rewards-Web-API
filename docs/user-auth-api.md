@@ -299,12 +299,21 @@ GET /api/dramas?limit=24[&q=…][&tag=…][&cursor=…]
 GET /api/dramas/{dramaId}                     → { dramaId, slug, title, cover, synopsis, tags, playCount,
                                                   likeCount, episodeCount, latestEpisodeLabel }
 GET /api/dramas/{dramaId}/episodes            → { dramaId, episodes: [ { ep, title, playUrl, thumbnailUrl,
-                                                  durationSeconds, isPublished, rewardCoins } ] }
+                                                  durationSeconds, viewCount, isPublished, rewardCoins } ] }
     Authorization: Bearer <accessToken> (optional) → each episode also has rewardClaimed
+POST /api/dramas/{dramaId} { action: "view" } → { success, message, playCount }
+POST /api/dramas/{dramaId}/episodes/{ep} { action: "view" } → { success, message, viewCount }
 ```
+- Each GET of a drama detail increments its `playCount` before returning the updated details. This
+  response is not cached; use either this GET or the drama POST view action for a single view.
+- Each GET of the episode list increments the `viewCount` of every published episode returned
+  (including reel-backed episodes), then returns refreshed counts. This response is not cached; avoid
+  sending the episode POST view action for the same list-view event.
+- View actions increment the stored count before returning it, so their response includes the updated
+  database value immediately (also for reel-backed episodes).
 - Send the token on the episode list so you can show "earned" / "+15 coins" per episode.
-- Signed-out drama and episode responses are cached by the CDN for up to a minute, so a newly
-  published episode can take a minute to appear for signed-out viewers.
+- Signed-out drama-list responses are cached by the CDN for up to a minute, so newly published drama
+  metadata can take a minute to appear for signed-out viewers.
 - Only published dramas, and only published episodes, are returned.
 - New per-episode fields: `title` (may be null: show "Episode {ep}"), `thumbnailUrl` (may be null),
   `durationSeconds` (may be null).

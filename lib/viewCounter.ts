@@ -1,7 +1,7 @@
-import { addDramaViews, addEpisodeViews, addReelViews } from "@/lib/db";
+import { addReelViews } from "@/lib/db";
 
 /**
- * Buffers view counts in memory and writes them in batches, instead of one
+ * Buffers reel view counts in memory and writes them in batches, instead of one
  * UPDATE per view. A flush happens when FLUSH_EVERY_MS has passed since the last
  * one or when MAX_PENDING distinct items are waiting, whichever comes first.
  */
@@ -54,19 +54,7 @@ function createBufferedCounter<K>(label: string, flushBatch: (batch: Map<K, numb
 }
 
 const reelViews = createBufferedCounter<number>("reel views", addReelViews);
-const dramaViews = createBufferedCounter<number>("drama views", addDramaViews);
-const episodeViews = createBufferedCounter<string>("episode views", addEpisodeViews);
 
 export const recordReelView = reelViews.record;
 export const reelViewsFlushDue = reelViews.flushDue;
 export const flushReelViews = reelViews.flush;
-
-export const recordDramaView = dramaViews.record;
-export const dramaViewsFlushDue = dramaViews.flushDue;
-export const flushDramaViews = dramaViews.flush;
-
-export function recordEpisodeView(dramaId: number, ep: number): void {
-  episodeViews.record(`${dramaId}:${ep}`);
-}
-export const episodeViewsFlushDue = episodeViews.flushDue;
-export const flushEpisodeViews = episodeViews.flush;

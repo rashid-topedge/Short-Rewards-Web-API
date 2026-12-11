@@ -198,9 +198,6 @@ async function initDb(): Promise<DbApi> {
   const url = process.env.TURSO_DATABASE_URL;
   const authToken = process.env.TURSO_AUTH_TOKEN;
 
-  console.log("TURSO_DATABASE_URL:", !!process.env.TURSO_DATABASE_URL);
-console.log("TURSO_AUTH_TOKEN:", !!process.env.TURSO_AUTH_TOKEN);
-
   if (!url || !authToken) {
     throw new Error(
       "Missing Turso credentials. Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in your environment."
@@ -1446,9 +1443,15 @@ export async function getReel(reelId: number, includeUnpublished = false): Promi
   return mapReelItem(row);
 }
 
-export async function incrementReelViews(reelId: number): Promise<void> {
+export async function incrementReelViews(reelId: number): Promise<number | null> {
   const db = await getDb();
-  await db.run("UPDATE reels SET view_count = view_count + 1 WHERE reel_id = ?", [reelId]);
+  const row = (await db.get(
+    `UPDATE reels SET view_count = COALESCE(view_count, 0) + 1
+     WHERE reel_id = ? AND is_published = 1
+     RETURNING view_count`,
+    [reelId]
+  )) as { view_count: number } | undefined;
+  return row ? Number(row.view_count) : null;
 }
 
 /**
@@ -5945,17 +5948,16 @@ export async function getModeratorUploadStats(options: {
 // DRAMA & EPISODE VIEWS / LIKES
 // ==========================================
 
-/** Adds buffered play_count increments to dramas in one atomic batch. */
-export async function addDramaViews(counts: Map<number, number>): Promise<void> {
-  if (counts.size === 0) return;
+/** Atomically increments a published drama's play_count and returns the persisted value. */
+export async function incrementDramaViews(dramaId: number): Promise<number | null> {
   const db = await getDb();
-  await db.batch(
-    [...counts].map(([dramaId, n]) => ({
-      sql: "UPDATE dramas SET play_count = play_count + ? WHERE drama_id = ?",
-      args: [n, dramaId],
-    })),
-    "write"
-  );
+  const row = (await db.get(
+    `UPDATE dramas SET play_count = play_count + 1
+     WHERE drama_id = ? AND is_published = 1
+     RETURNING play_count`,
+    [dramaId]
+  )) as { play_count: number } | undefined;
+  return row ? Number(row.play_count) : null;
 }
 
 export async function incrementDramaLikes(dramaId: number): Promise<number | null> {
@@ -6017,20 +6019,44 @@ export async function hasUserLikedDrama(userId: string, dramaId: number): Promis
   return Boolean(row);
 }
 
-/** Adds buffered view_count increments to episodes in one atomic batch. */
-export async function addEpisodeViews(counts: Map<string, number>): Promise<void> {
-  if (counts.size === 0) return;
+/** Atomically increments a published episode's view_count and returns the persisted value. */
+export async function incrementEpisodeViews(dramaId: number, ep: number): Promise<number | null> {
   const db = await getDb();
-  await db.batch(
-    [...counts].map(([key, n]) => {
-      const [dramaId, ep] = key.split(":").map(Number);
-      return {
-        sql: "UPDATE episodes SET view_count = view_count + ? WHERE drama_id = ? AND ep = ?",
-        args: [n, dramaId, ep],
-      };
-    }),
-    "write"
-  );
+  const row = (await db.get(
+    `UPDATE episodes SET view_count = COALESCE(view_count, 0) + 1
+     WHERE drama_id = ? AND ep = ? AND is_published = 1
+       AND EXISTS (SELECT 1 FROM dramas d WHERE d.drama_id = episodes.drama_id AND d.is_published = 1)
+     RETURNING view_count`,
+    [dramaId, ep]
+  )) as { view_count: number } | undefined;
+  return row ? Number(row.view_count) : null;
+}
+
+/** Increments every published episode, or every published fallback reel, for an episode-list view. */
+export async function incrementDramaEpisodeViews(dramaId: number): Promise<void> {
+  const db = await getDb();
+  await db.tx(async (tx) => {
+    const hasPublishedEpisodes = await tx.get(
+      "SELECT 1 FROM episodes WHERE drama_id = ? AND is_published = 1 LIMIT 1",
+      [dramaId]
+    );
+    if (hasPublishedEpisodes) {
+      await tx.run(
+        `UPDATE episodes SET view_count = COALESCE(view_count, 0) + 1
+         WHERE drama_id = ? AND is_published = 1
+           AND EXISTS (SELECT 1 FROM dramas d WHERE d.drama_id = episodes.drama_id AND d.is_published = 1)`,
+        [dramaId]
+      );
+      return;
+    }
+
+    await tx.run(
+      `UPDATE reels SET view_count = COALESCE(view_count, 0) + 1
+       WHERE drama_id = ? AND is_published = 1
+         AND EXISTS (SELECT 1 FROM dramas d WHERE d.drama_id = reels.drama_id AND d.is_published = 1)`,
+      [dramaId]
+    );
+  });
 }
 
 export async function incrementEpisodeLikes(dramaId: number, ep: number): Promise<number | null> {

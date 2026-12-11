@@ -1,32 +1,25 @@
-import { NextRequest, NextResponse, after } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import {
   decrementEpisodeLikes,
   decrementReelLikes,
   getDrama,
   getReel,
+  incrementEpisodeViews,
   incrementEpisodeLikes,
+  incrementReelViews,
   incrementReelLikes,
-  listEpisodes,
   resolveFallbackReelId,
   setUserEpisodeLike,
   setUserReelLike,
 } from "@/lib/db";
 import { authError, optionalUser } from "@/lib/userAuth";
-import {
-  episodeViewsFlushDue,
-  flushEpisodeViews,
-  flushReelViews,
-  recordEpisodeView,
-  recordReelView,
-  reelViewsFlushDue,
-} from "@/lib/viewCounter";
 
 export const dynamic = "force-dynamic";
 
 /**
  * POST /api/dramas/:dramaId/episodes/:ep { action: "view" | "like" | "unlike" }
  *
- * - view: increments episode `viewCount` (or underlying reel `viewCount` when using reel fallback).
+ * - view: increments and returns the persisted episode `viewCount` (or underlying reel count).
  * - like / unlike: with Bearer token, deduplicated per user (`liked`, `likeCount`);
  *   without token (legacy), increments/decrements `likeCount` directly.
  */
@@ -49,15 +42,13 @@ export async function POST(
       if (!drama) return NextResponse.json({ error: "Drama not found" }, { status: 404 });
       const fallbackReelId = await resolveFallbackReelId(id, epNum);
       if (fallbackReelId !== null) {
-        recordReelView(fallbackReelId);
-        if (reelViewsFlushDue()) after(() => flushReelViews());
-        return NextResponse.json({ success: true, message: "View recorded" });
+        const viewCount = await incrementReelViews(fallbackReelId);
+        if (viewCount === null) return NextResponse.json({ error: "Episode not found" }, { status: 404 });
+        return NextResponse.json({ success: true, message: "View recorded", viewCount });
       }
-      const exists = (await listEpisodes(id)).some((e) => e.ep === epNum);
-      if (!exists) return NextResponse.json({ error: "Episode not found" }, { status: 404 });
-      recordEpisodeView(id, epNum);
-      if (episodeViewsFlushDue()) after(() => flushEpisodeViews());
-      return NextResponse.json({ success: true, message: "View recorded" });
+      const viewCount = await incrementEpisodeViews(id, epNum);
+      if (viewCount === null) return NextResponse.json({ error: "Episode not found" }, { status: 404 });
+      return NextResponse.json({ success: true, message: "View recorded", viewCount });
     }
 
     if (body?.action !== "like" && body?.action !== "unlike") {

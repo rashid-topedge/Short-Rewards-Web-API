@@ -4,6 +4,7 @@ import {
   claimedReelIds,
   getDrama,
   getRewardConfig,
+  incrementDramaEpisodeViews,
   likedEpisodeNumbers,
   listEpisodes,
 } from "@/lib/db";
@@ -35,13 +36,16 @@ export async function GET(
   const userId = who?.userId;
 
   try {
-    const [drama, rewards, rawEpisodes, liked] = await Promise.all([
+    const [drama, rewards, initialEpisodes, liked] = await Promise.all([
       getDrama(id),
       getRewardConfig(),
       listEpisodes(id),
       userId ? likedEpisodeNumbers(userId, id) : Promise.resolve(null),
     ]);
     if (!drama) return Response.json({ error: "Drama not found" }, { status: 404 });
+
+    if (initialEpisodes.length > 0) await incrementDramaEpisodeViews(id);
+    const rawEpisodes = initialEpisodes.length > 0 ? await listEpisodes(id) : initialEpisodes;
 
     const reelIds = rawEpisodes
       .map((e) => e.reelId)
@@ -56,7 +60,6 @@ export async function GET(
 
     const episodes = signed.map((e) => {
       const isReelBacked = typeof e.reelId === "number";
-      console.log("isReelBacked:", isReelBacked, "e.reelId:", e.reelId, "e.ep:", e.ep);
       const rewardCoins = isReelBacked
         ? reelCoinsForDuration(rewards.reel, e.durationSeconds ?? 0)
         : rewards.episode.coins;
@@ -78,7 +81,7 @@ export async function GET(
       { dramaId: id, episodes },
       {
         headers: {
-          "Cache-Control": userId ? "private, no-store" : "public, s-maxage=60, stale-while-revalidate=300",
+          "Cache-Control": "no-store",
         },
       },
     );
