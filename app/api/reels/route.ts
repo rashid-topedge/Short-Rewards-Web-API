@@ -60,12 +60,17 @@ export async function GET(req: NextRequest) {
       getUrlSigner("reels", data.items.flatMap((r) => [r.videoUrl, r.thumbnailUrl || ""])),
       userId ? likedReelIds(userId, data.items.map((r) => r.reelId)) : Promise.resolve(null),
     ]);
-
+    
+    console.log(`Using public URL for ${data.items[0].videoUrl} items:`, sign(data.items[0].videoUrl),);
     return NextResponse.json(
       {
         ...data,
         personalized: Boolean(userId),
+
+    
+
         items: data.items.map((reel) => ({
+          
           ...reel,
           videoUrl: sign(reel.videoUrl),
           thumbnailUrl: reel.thumbnailUrl ? sign(reel.thumbnailUrl) : reel.thumbnailUrl,

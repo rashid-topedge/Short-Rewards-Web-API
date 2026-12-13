@@ -511,66 +511,185 @@ function tokenPrefixFor(fileName: string): string {
  * Pass the URLs you will sign so all B2 calls (normally none on a warm
  * instance, thanks to caching) happen up front; the returned function is sync.
  */
+
+
 export async function getUrlSigner(
   folderType: FolderType,
   urls: string[],
   options: { scope?: "folder" | "file" } = {}
 ): Promise<(url: string) => string> {
-  // "file" scope issues one token per file; use it whenever the links go to an
-  // end user and the folder holds other users' files (e.g. payout receipts).
-  const prefixFor = options.scope === "file" ? (name: string) => name : tokenPrefixFor;
+
+  const prefixFor =
+    options.scope === "file"
+      ? (name: string) => name
+      : tokenPrefixFor;
+
   const identity = (url: string) => url;
+
   const config = await getB2ConfigForFolder(folderType);
+
+  // PUBLIC CDN BRANCH: DRAMAS / REELS
   if (folderType === "dramas" || folderType === "reels") {
+
     let publicUrl = config?.publicUrl;
+
     if (!publicUrl) {
       const settings = await getSystemSettings();
+
       publicUrl =
         folderType === "dramas"
-          ? settings.b2DramasPublicUrl || settings.s3PublicUrl || process.env.B2_DRAMAS_PUBLIC_URL || process.env.B2_PUBLIC_URL || DEFAULT_MEDIA_CDN_URL
-          : settings.b2ReelsPublicUrl || settings.s3PublicUrl || process.env.B2_REELS_PUBLIC_URL || process.env.B2_PUBLIC_URL || DEFAULT_MEDIA_CDN_URL;
+          ? settings.b2DramasPublicUrl ||
+            settings.s3PublicUrl ||
+            process.env.B2_DRAMAS_PUBLIC_URL ||
+            process.env.B2_PUBLIC_URL ||
+            DEFAULT_MEDIA_CDN_URL
+          : settings.b2ReelsPublicUrl ||
+            settings.s3PublicUrl ||
+            process.env.B2_REELS_PUBLIC_URL ||
+            process.env.B2_PUBLIC_URL ||
+            DEFAULT_MEDIA_CDN_URL;
     }
-    const cdnBase = publicUrl.trim().replace(/\/$/, "");
-    return (url: string) => {
+
+    const cdnBase = publicUrl.trim().replace(/\/+$/, "");
+
+    const normalizeUrl = (url: string): string => {
       if (!url) return url;
-      const fileName = b2FileNameFromUrl(url, cdnBase);
-      if (!fileName) return url;
-      return `${cdnBase}/${fileName}`;
+
+      try {
+        const parsed = new URL(url);
+
+        let fileName: string | null = null;
+
+        // Old Backblaze B2 URL
+        if (
+          parsed.hostname === "f005.backblazeb2.com" &&
+          parsed.pathname.startsWith("/file/drama-bucket/")
+        ) {
+          fileName = decodeURIComponent(
+            parsed.pathname.replace("/file/drama-bucket/", "")
+          );
+        }
+
+        // Old Bunny Pull Zone
+        else if (
+          parsed.hostname === "b2-pull-zone.b-cdn.net"
+        ) {
+          fileName = decodeURIComponent(
+            parsed.pathname.replace(/^\/+/, "")
+          );
+        }
+
+        // New Bunny Pull Zone
+        else if (
+          parsed.hostname === "b2-zone-0.b-cdn.net"
+        ) {
+          fileName = decodeURIComponent(
+            parsed.pathname.replace(/^\/+/, "")
+          );
+        }
+
+        // Other supported CDN URLs
+        else {
+          fileName = b2FileNameFromUrl(url, cdnBase);
+        }
+
+        if (!fileName) return url;
+
+        // Prevent invalid paths
+        if (
+          fileName.startsWith("/") ||
+          fileName.split("/").some(
+            (part) => part === "." || part === ".."
+          )
+        ) {
+          return url;
+        }
+
+        return `${cdnBase}/${fileName}`;
+
+      } catch {
+        return url;
+      }
     };
+
+    return normalizeUrl;
   }
 
+  // NO CONFIGURATION
   if (!config) return identity;
 
+  // PRIVATE B2 SIGNING BRANCH
   try {
-    const { client, downloadUrl } = await getB2Client(config.keyId, config.applicationKey);
-    const { bucketName, bucketType } = await getBucketInfo(client, config.bucketId);
+    const { client, downloadUrl } = await getB2Client(
+      config.keyId,
+      config.applicationKey
+    );
+
+    const { bucketName, bucketType } = await getBucketInfo(
+      client,
+      config.bucketId
+    );
+
     if (bucketType === "allPublic") return identity;
 
     const prefixes = new Set<string>();
+
     for (const url of urls) {
-      const fileName = url ? b2FileNameFromUrl(url, config.publicUrl) : null;
-      if (fileName) prefixes.add(prefixFor(fileName));
+      const fileName = url
+        ? b2FileNameFromUrl(url, config.publicUrl)
+        : null;
+
+      if (fileName) {
+        prefixes.add(prefixFor(fileName));
+      }
     }
+
     const tokens = new Map<string, string | null>();
+
     await Promise.all(
       [...prefixes].map(async (prefix) => {
-        tokens.set(prefix, await getDownloadToken(client, config.bucketId, prefix));
+        tokens.set(
+          prefix,
+          await getDownloadToken(client, config.bucketId, prefix)
+        );
       })
     );
 
     return (url: string) => {
       if (!url) return url;
-      const fileName = b2FileNameFromUrl(url, config.publicUrl);
+
+      const fileName = b2FileNameFromUrl(
+        url,
+        config.publicUrl
+      );
+
       if (!fileName) return url;
+
       const token = tokens.get(prefixFor(fileName));
-      const base = buildPublicUrl(config, fileName, downloadUrl, bucketName || undefined);
-      return token ? `${base}?Authorization=${encodeURIComponent(token)}` : base;
+
+      const base = buildPublicUrl(
+        config,
+        fileName,
+        downloadUrl,
+        bucketName || undefined
+      );
+
+      return token
+        ? `${base}?Authorization=${encodeURIComponent(token)}`
+        : base;
     };
+
   } catch (err) {
-    console.error(`Failed to prepare B2 URL signer for ${folderType}:`, err);
+    console.error(
+      `Failed to prepare B2 URL signer for ${folderType}:`,
+      err
+    );
+
     return identity;
   }
 }
+
+
 
 // ==========================================
 // STREAMED LARGE-FILE UPLOADS (one chunk = one B2 part)

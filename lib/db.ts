@@ -1204,6 +1204,7 @@ export async function listReels(options?: {
       [rows[i], rows[j]] = [rows[j], rows[i]];
     }
     const hasMore = rows.length >= limit;
+
     return { limit, nextCursor: hasMore ? "random" : null, items: rows.map(mapReelItem) };
   }
 
@@ -1247,6 +1248,24 @@ export async function listReels(options?: {
       ? `${last.trending_score}_${last.reel_id}`
       : String(last.reel_id)
     : null;
+
+console.log("[REELS DEBUG] Raw database row:", {
+  video_url: items[0]?.video_url,
+  thumbnail_url: items[0]?.thumbnail_url,
+});
+
+const mappedItems = items.map(mapReelItem);
+
+console.log("[REELS DEBUG] After mapReelItem:", {
+  videoUrl: mappedItems[0]?.videoUrl,
+  thumbnailUrl: mappedItems[0]?.thumbnailUrl,
+});
+
+return {
+  limit,
+  nextCursor,
+  items: mappedItems,
+};
 
   return { limit, nextCursor, items: items.map(mapReelItem) };
 }
