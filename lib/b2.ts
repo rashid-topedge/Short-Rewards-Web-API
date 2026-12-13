@@ -5,7 +5,7 @@ import path from "path";
 
 export type FolderType = "dramas" | "reels" | "payouts";
 
-export const DEFAULT_MEDIA_CDN_URL = "https://b2-pull-zone.b-cdn.net";
+export const DEFAULT_MEDIA_CDN_URL = "https://b2-zone-0.b-cdn.net/";
 
 export interface B2Config {
   keyId: string;
