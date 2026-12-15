@@ -5360,9 +5360,11 @@ export async function reviewReel(
 // REFERRALS
 // ==========================================
 // A user shares their code; a new user enters it within N days of creating
-// their account. The new user is paid after qualifying; the inviter is paid
-// only at configured valid-referral milestones. Counts and awards are server
-// owned and milestone credits are guarded by a unique award record.
+// their account. Once the new user qualifies, both are paid the per-referral
+// reward (inviter: referrerCoins, new user: refereeCoins), within the per-inviter
+// daily/lifetime limits. On top of that the inviter gets a one-time bonus at each
+// configured valid-referral milestone. Counts and awards are server owned and
+// milestone credits are guarded by a unique award record.
 
 const REFERRAL_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
 const REFERRAL_CODE_LENGTH = 7;
@@ -5396,7 +5398,7 @@ async function ensureReferralCode(userId: string): Promise<string> {
   throw new Error("Couldn't create a referral code");
 }
 
-type ReferralPayout = { row: UserRow; refereeCoins: number; refereeRewarded: boolean };
+type ReferralPayout = { row: UserRow; refereeCoins: number; referrerCoins: number; refereeRewarded: boolean };
 
 type ReferralMilestoneAwardRow = {
   milestone_id: string;
@@ -5447,9 +5449,9 @@ async function reconcileReferralMilestonesInTx(
 }
 
 /**
- * Records a valid referral once, checks inviter milestones, and pays the new
- * user's per-referral reward when its existing caps allow. Must run inside a
- * write transaction.
+ * Records a valid referral once, checks inviter milestones, and pays the
+ * per-referral rewards (new user and inviter) when the per-inviter caps allow.
+ * Must run inside a write transaction.
  */
 async function qualifyReferralInTx(
   tx: QueryApi,
@@ -5512,10 +5514,10 @@ async function qualifyReferralInTx(
   await reconcileReferralMilestonesInTx(tx, ref.referrer_user_id, validReferralCount, r.milestones, now);
 
   if (!opts.force) {
-    // Keep the existing per-referrer limits for the new user's per-referral bonus.
+    // Per-inviter limits apply to the per-referral rewards (both sides); milestones count regardless.
     if (r.maxRewardsPerReferrer > 0 && referralCountBefore >= r.maxRewardsPerReferrer) {
       const row = (await tx.get("SELECT * FROM users WHERE user_id = ?", [refereeId])) as UserRow;
-      return { row, refereeCoins: 0, refereeRewarded: false };
+      return { row, refereeCoins: 0, referrerCoins: 0, refereeRewarded: false };
     }
     const slot = await takeDailyRewardSlot(
       tx,
@@ -5527,14 +5529,14 @@ async function qualifyReferralInTx(
     );
     if (!slot.ok) {
       const row = (await tx.get("SELECT * FROM users WHERE user_id = ?", [refereeId])) as UserRow;
-      return { row, refereeCoins: 0, refereeRewarded: false };
+      return { row, refereeCoins: 0, referrerCoins: 0, refereeRewarded: false };
     }
   }
 
   const markedRewarded = await tx.run(
-    `UPDATE referrals SET status = 'rewarded', rewarded_at = ?, referrer_coins = 0, referee_coins = ?
+    `UPDATE referrals SET status = 'rewarded', rewarded_at = ?, referrer_coins = ?, referee_coins = ?
      WHERE referee_user_id = ? AND status = 'pending' AND qualified_at IS NOT NULL`,
-    [now, r.refereeCoins, refereeId]
+    [now, r.referrerCoins, r.refereeCoins, refereeId]
   );
   if (markedRewarded.changes !== 1) return null;
 
@@ -5542,8 +5544,12 @@ async function qualifyReferralInTx(
     await creditCoins(tx, refereeId, r.refereeCoins, "REFERRAL_REFEREE", "Referral bonus for joining with a friend's code", now);
   }
   const row = (await tx.get("UPDATE users SET referral_status = 'rewarded' WHERE user_id = ? RETURNING *", [refereeId])) as UserRow;
+  if (r.referrerCoins > 0) {
+    await creditCoins(tx, ref.referrer_user_id, r.referrerCoins, "REFERRAL_REFERRER", "Referral bonus: a friend you invited joined", now);
+    await tx.run("UPDATE users SET referral_coins = referral_coins + ? WHERE user_id = ?", [r.referrerCoins, ref.referrer_user_id]);
+  }
   invalidateCounts("referrals");
-  return { row, refereeCoins: r.refereeCoins, refereeRewarded: true };
+  return { row, refereeCoins: r.refereeCoins, referrerCoins: r.referrerCoins, refereeRewarded: true };
 }
 
 /** Checks a pending referral outside a claim (e.g. right after linking Google). */
@@ -5623,7 +5629,7 @@ export type ReferralSummary = {
   code: string;
   shareLink: string | null;
   enabled: boolean;
-  /** Compatibility field; inviter rewards are milestone-based now. */
+  /** Coins the inviter gets for each valid referral (milestone bonuses come on top). */
   referrerCoins: number;
   refereeCoins: number;
   validReferralCount: number;
@@ -5733,7 +5739,7 @@ export async function getReferralSummary(userId: string): Promise<ReferralSummar
     code,
     shareLink: r.shareLinkTemplate ? r.shareLinkTemplate.replaceAll("{code}", code) : null,
     enabled: r.enabled,
-    referrerCoins: 0,
+    referrerCoins: r.referrerCoins,
     refereeCoins: r.refereeCoins,
     validReferralCount,
     nextMilestone,

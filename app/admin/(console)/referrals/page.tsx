@@ -272,14 +272,14 @@ export default function ReferralsPage() {
                       <td className="px-4 py-3">
                         <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-bold ${STATUS_BADGE[it.status]}`}>{STATUS_LABEL[it.status]}</span>
                         {it.status === "pending" && it.qualifiedAt && (
-                          <span className="mt-1 block max-w-[200px] text-xs text-amber-200">Valid; waiting for new-user reward cap</span>
+                          <span className="mt-1 block max-w-[200px] text-xs text-amber-200">Valid; waiting for the referral reward limit</span>
                         )}
                         {it.note && <span className="mt-1 block max-w-[200px] text-xs text-neutral-400">{it.note}</span>}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-neutral-300">
                         {it.status === "rewarded" ? (
                           <>
-                            {it.referrerCoins > 0 ? `${it.referrerCoins} legacy to inviter` : "Milestone rewards separate"}
+                            {it.referrerCoins} to inviter
                             <span className="block text-xs text-neutral-400">{it.refereeCoins} to new user</span>
                           </>
                         ) : (

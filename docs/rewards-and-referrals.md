@@ -23,21 +23,23 @@ episode, 5 per reel) and the daily limits from Settings.
 ## Referrals
 - Every user gets a 7-character code. A new user can enter one within N days (default 7) of
   creating their account; once only, not their own, not someone they invited.
-- The new user keeps the existing per-referral reward once they qualify (default: linked Google
-  **and** earned rewards for 5 reels). The existing per-inviter daily (default 10) and lifetime
-  (default 500) limits continue to apply to this new-user reward; referrals over a limit wait.
-- The inviter earns rewards at configured valid-referral milestones (initial thresholds: 100 and
-  200). Coin values default to 0/TBD; no milestone coins are issued until an admin configures
-  the amount. Valid referrals are counted by the server after the referral passes the existing
-  Google-link and earned-reel requirements, independently of whether a capped new-user reward
-  is waiting.
+- When the new user qualifies (default: linked Google **and** earned rewards for 5 reels), the
+  referral is valid and **both** get the per-referral reward: the inviter (default 100) and the
+  new user (default 50). The per-inviter daily (default 10) and lifetime (default 500) limits
+  apply to these per-referral rewards; referrals over a limit wait.
+- **Milestones are an extra bonus for the inviter**, on top of the per-referral reward (initial
+  thresholds: 100 and 200 valid referrals). Coin values default to 0/TBD; no milestone coins are
+  issued until an admin configures the amount. Valid referrals are counted by the server once the
+  Google-link and earned-reel requirements pass, even when a per-referral reward is waiting on a
+  limit.
 - Qualification, the valid count, any milestone award, the balance change, and the coin-ledger
   entry are committed atomically. A unique inviter/milestone record prevents duplicate awards.
   Milestones are automatic; clients cannot claim or set counts.
 - Adding a milestone does not back-pay users who already reached it. They are marked historical.
   An admin can explicitly grant a configured historical milestone from Admin → Referrals; the
   grant is recorded in the activity log and can happen only once.
-- Existing per-referral inviter payments and coin balances remain in history and are not reversed.
+- Referrals that qualified while the per-referral inviter reward was switched off (milestones-only
+  version) are not back-paid.
 - **Admin → Referrals** lists them (waiting / paid / rejected), shows top inviters, and lets
   you force-qualify a waiting referral or reject it before it qualifies. Top inviters show their
   milestone state and allow an admin to grant a historical milestone.

@@ -19,6 +19,8 @@ const milestoneId = () => `test-milestone-${randomUUID()}`;
 
 async function configureReferrals(options: {
   milestones: ReferralMilestone[];
+  /** Inviter's per-referral reward; 0 by default so milestone tests count milestone coins only. */
+  referrerCoins?: number;
   requireGoogleLink?: boolean;
   minReelsWatched?: number;
   maxRewardsPerReferrerPerDay?: number;
@@ -33,6 +35,7 @@ async function configureReferrals(options: {
       ...current.referral,
       enabled: true,
       milestones: options.milestones,
+      referrerCoins: options.referrerCoins ?? 0,
       refereeCoins: options.refereeCoins ?? 7,
       applyWithinDays: options.applyWithinDays ?? current.referral.applyWithinDays,
       qualify: {
@@ -113,6 +116,40 @@ describe("referral milestones", () => {
     const summary = await getReferralSummary(inviterId);
     expect(summary.coinsEarned).toBe(34);
     expect(summary.invited.rewarded).toBe(200);
+  });
+
+  it("pays the inviter for every valid referral and adds the milestone bonus on top", async () => {
+    const inviterId = userId();
+    const milestone = milestoneId();
+    await configureReferrals({
+      referrerCoins: 9,
+      milestones: [{ id: milestone, referralCount: 2, coins: 17 }],
+      maxRewardsPerReferrerPerDay: 2,
+    });
+    const code = await inviteCodeFor(inviterId);
+    const startCoins = (await getOrCreateUser(inviterId)).coins;
+
+    expect(await applyReferralCode(userId(), code)).toMatchObject({ ok: true, status: "rewarded" });
+    expect((await getReferralSummary(inviterId)).coinsEarned).toBe(9);
+
+    expect(await applyReferralCode(userId(), code)).toMatchObject({ ok: true, status: "rewarded" });
+    let summary = await getReferralSummary(inviterId);
+    expect(summary.referrerCoins).toBe(9);
+    expect(summary.milestones.find((item) => item.id === milestone)?.status).toBe("awarded");
+    expect(summary.coinsEarned).toBe(9 + 9 + 17);
+
+    // Over the daily limit: the referral still counts, its per-referral reward waits.
+    const third = userId();
+    expect(await applyReferralCode(third, code)).toMatchObject({ ok: true, status: "pending" });
+    summary = await getReferralSummary(inviterId);
+    expect(summary.validReferralCount).toBe(3);
+    expect(summary.coinsEarned).toBe(35);
+
+    const current = await getRewardConfig();
+    await saveRewardConfig({ ...current, referral: { ...current.referral, maxRewardsPerReferrerPerDay: 3 } });
+    expect(await checkReferralQualification(third)).toEqual({ paid: true, refereeCoins: 7 });
+    expect((await getReferralSummary(inviterId)).coinsEarned).toBe(44);
+    expect((await getOrCreateUser(inviterId)).coins).toBe(startCoins + 44);
   });
 
   it("serializes concurrent qualifications, preserves new-user caps, and retries without double-awarding", async () => {

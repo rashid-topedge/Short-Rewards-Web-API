@@ -46,7 +46,9 @@ export type RewardConfig = {
   };
   referral: {
     enabled: boolean;
-    /** Paid to the inviter once they reach each valid-referral milestone. */
+    /** Paid to the inviter for each valid referral (same daily/lifetime limits as the new user's reward). */
+    referrerCoins: number;
+    /** Extra, on top of `referrerCoins`: paid once when the inviter reaches each valid-referral milestone. */
     milestones: ReferralMilestone[];
     /** Paid to the new user. */
     refereeCoins: number;
@@ -89,6 +91,7 @@ export const DEFAULT_REWARD_CONFIG: RewardConfig = {
   },
   referral: {
     enabled: true,
+    referrerCoins: 100,
     milestones: [
       { id: "referrals-100", referralCount: 100, coins: 0 },
       { id: "referrals-200", referralCount: 200, coins: 0 },
@@ -224,6 +227,7 @@ export function parseRewardConfig(
     },
     referral: {
       enabled: Boolean(pick(referral, "enabled", base.referral.enabled)),
+      referrerCoins: int(pick(referral, "referrerCoins", base.referral.referrerCoins), "referral.referrerCoins", errors, 0, MAX_COINS),
       milestones,
       refereeCoins: int(pick(referral, "refereeCoins", base.referral.refereeCoins), "referral.refereeCoins", errors, 0, MAX_COINS),
       applyWithinDays: int(pick(referral, "applyWithinDays", base.referral.applyWithinDays), "referral.applyWithinDays", errors, 0, 365),
@@ -283,7 +287,7 @@ export function publicRewardConfig(c: RewardConfig) {
     },
     referral: {
       enabled: c.referral.enabled,
-      referrerCoins: 0,
+      referrerCoins: c.referral.referrerCoins,
       milestones: c.referral.milestones,
       refereeCoins: c.referral.refereeCoins,
       applyWithinDays: c.referral.applyWithinDays,

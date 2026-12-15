@@ -179,7 +179,7 @@ GET /api/user/rewards/config        (no sign-in; cache up to 60 s)
 → 200 { signupBonus, checkIn: { streak: [..], cycleDays }, ad: { coins, maxPerDay, cooldownSeconds },
         episode: { coins }, reel: { tiers: [{ upToSeconds, coins }], longerThanLastTier, unknownLength,
         maxPerDay, watchTokenMode, minWatchPercent },
-        referral: { enabled, referrerCoins: 0, milestones: [{ id, referralCount, coins }],
+        referral: { enabled, referrerCoins, milestones: [{ id, referralCount, coins }],
         refereeCoins, applyWithinDays, qualify: { requireGoogleLink, minReelsWatched } } }
 ```
 Every reward response still says what was actually paid (`coinsEarned`); show that.
@@ -210,7 +210,7 @@ Every reward response still says what was actually paid (`coinsEarned`); show th
 
 ```
 GET /api/user/referral                                Authorization: Bearer <accessToken>
-→ 200 { code, shareLink, enabled, referrerCoins: 0, refereeCoins, validReferralCount,
+→ 200 { code, shareLink, enabled, referrerCoins, refereeCoins, validReferralCount,
         nextMilestone: { id, referralCount, coins, remaining, status: "upcoming"|"unconfigured" }|null,
         milestones: [{ id, referralCount, coins, remaining,
                        status: "upcoming"|"unconfigured"|"awarded"|"historical", awardedAt }],
@@ -224,16 +224,19 @@ POST /api/user/referral/apply   { code }               Authorization: Bearer <ac
 ```
 - Show the "Enter a friend's code" field only while `myReferral.canApply` is true. Codes are 7
   characters; case, spaces and dashes are ignored.
-- The new user keeps the existing per-referral reward. They qualify after linking Google and
-  earning rewards for the configured number of reels. The response to a claim completing this
-  requirement has `referralBonus` (new-user coins) and the message mentions it. The existing
-  per-inviter daily and lifetime caps still apply to this new-user reward; a capped bonus waits.
-- The inviter's valid count is server-maintained and advances once the qualification requirements
-  pass, even if the new-user bonus is waiting on a cap. Configured milestone coins are credited
-  automatically and once, in the same database transaction. A 0-coin milestone is TBD and never
+- A referral is valid once the new user links Google and earns rewards for the configured number of
+  reels. Then **both** are paid the per-referral reward: the inviter `referrerCoins`, the new user
+  `refereeCoins`. The response to the claim completing the requirement has `referralBonus`
+  (new-user coins) and the message mentions it. The per-inviter daily and lifetime limits apply to
+  these per-referral rewards; a referral over a limit waits (daily) and is paid later.
+- **Milestones are extra.** The inviter's valid count is server-maintained and advances once the
+  requirements pass, even if the per-referral reward is waiting on a limit. When it reaches a
+  milestone, that milestone's coins are credited on top, automatically and once, in the same
+  database transaction. Show "next bonus at {nextMilestone.referralCount} (+{coins})". A 0-coin milestone is TBD and never
   pays; reaching it before configuration marks it historical. Newly added milestones below the
   current count are also historical unless an admin explicitly grants them.
-- Inviter rewards use ledger type `REFERRAL_REFERRER`; new-user rewards use `REFERRAL_REFEREE`.
+- Inviter rewards (per referral and milestone) use ledger type `REFERRAL_REFERRER`; new-user
+  rewards use `REFERRAL_REFEREE`. `coinsEarned` in the summary includes both inviter kinds.
 - Admins can grant a configured historical milestone with
   `POST /api/admin/referrals/{referrerId}/milestones/{milestoneId} { note? }`. The user must have
   reached the threshold; a zero/TBD reward cannot be granted. A grant is one-time and activity-logged.

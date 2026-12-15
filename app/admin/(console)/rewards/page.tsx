@@ -262,17 +262,18 @@ export default function RewardsPage() {
       <Card
         icon={<UserPlus className="h-4 w-4 text-emerald-300" />}
         title="Referrals"
-        description="New users keep their per-referral reward. Inviters earn milestone rewards after valid referrals meet the rules below."
+        description="Each valid referral pays the inviter and the new user. Inviters also get an extra bonus at each milestone."
       >
         <Toggle label="Referrals are on" checked={form.referral.enabled} onChange={(v) => update((c) => void (c.referral.enabled = v))} />
         <div className="grid gap-3 sm:grid-cols-3">
+          <Num label="Inviter, each valid referral" suffix="coins" value={form.referral.referrerCoins} onChange={(v) => update((c) => void (c.referral.referrerCoins = v))} />
           <Num label="New user" suffix="coins" value={form.referral.refereeCoins} onChange={(v) => update((c) => void (c.referral.refereeCoins = v))} />
           <Num label="Code can be entered within" suffix="days" value={form.referral.applyWithinDays} onChange={(v) => update((c) => void (c.referral.applyWithinDays = v))} hint="Of creating the account. 0 = any time." />
         </div>
         <fieldset className="space-y-3 rounded-xl border border-[#1e283b] p-3">
-          <legend className="px-1 text-sm font-medium text-neutral-200">Inviter milestone rewards</legend>
+          <legend className="px-1 text-sm font-medium text-neutral-200">Inviter milestone bonuses</legend>
           <p className="text-xs text-neutral-400">
-            A coin amount of 0 is an unconfigured TBD placeholder and does not pay. If a user reaches that milestone first, it is marked historical and is not paid later unless an admin grants it.
+            Paid once, on top of the per-referral reward, when the inviter reaches that many valid referrals. A coin amount of 0 is an unconfigured TBD placeholder and does not pay. If a user reaches that milestone first, it is marked historical and is not paid later unless an admin grants it.
           </p>
           <ol className="space-y-2">
             {form.referral.milestones.map((milestone, index) => (
@@ -322,8 +323,8 @@ export default function RewardsPage() {
           </div>
         </fieldset>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Num label="New-user referral rewards per inviter per day" value={form.referral.maxRewardsPerReferrerPerDay} onChange={(v) => update((c) => void (c.referral.maxRewardsPerReferrerPerDay = v))} hint="Additional new-user rewards wait until the next day." />
-          <Num label="New-user referral rewards per inviter in total" value={form.referral.maxRewardsPerReferrer} onChange={(v) => update((c) => void (c.referral.maxRewardsPerReferrer = v))} hint="0 = no limit." />
+          <Num label="Referral rewards per inviter per day" value={form.referral.maxRewardsPerReferrerPerDay} onChange={(v) => update((c) => void (c.referral.maxRewardsPerReferrerPerDay = v))} hint="Covers both the inviter's and the new user's reward. Further referrals wait until the next day; milestones still count them." />
+          <Num label="Referral rewards per inviter in total" value={form.referral.maxRewardsPerReferrer} onChange={(v) => update((c) => void (c.referral.maxRewardsPerReferrer = v))} hint="0 = no limit. Milestones still count referrals over the limit." />
         </div>
         <TextInput
           label="Share link (optional)"
