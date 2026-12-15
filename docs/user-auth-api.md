@@ -178,8 +178,9 @@ Amounts can change at any time (admin → Rewards), so don't hard-code them:
 GET /api/user/rewards/config        (no sign-in; cache up to 60 s)
 → 200 { signupBonus, checkIn: { streak: [..], cycleDays }, ad: { coins, maxPerDay, cooldownSeconds },
         episode: { coins }, reel: { tiers: [{ upToSeconds, coins }], longerThanLastTier, unknownLength,
-        maxPerDay, watchTokenMode, minWatchPercent }, referral: { enabled, referrerCoins, refereeCoins,
-        applyWithinDays, qualify: { requireGoogleLink, minReelsWatched } } }
+        maxPerDay, watchTokenMode, minWatchPercent },
+        referral: { enabled, referrerCoins: 0, milestones: [{ id, referralCount, coins }],
+        refereeCoins, applyWithinDays, qualify: { requireGoogleLink, minReelsWatched } } }
 ```
 Every reward response still says what was actually paid (`coinsEarned`); show that.
 
@@ -209,7 +210,10 @@ Every reward response still says what was actually paid (`coinsEarned`); show th
 
 ```
 GET /api/user/referral                                Authorization: Bearer <accessToken>
-→ 200 { code, shareLink, enabled, referrerCoins, refereeCoins,
+→ 200 { code, shareLink, enabled, referrerCoins: 0, refereeCoins, validReferralCount,
+        nextMilestone: { id, referralCount, coins, remaining, status: "upcoming"|"unconfigured" }|null,
+        milestones: [{ id, referralCount, coins, remaining,
+                       status: "upcoming"|"unconfigured"|"awarded"|"historical", awardedAt }],
         invited: { total, pending, rewarded, rejected }, coinsEarned,
         myReferral: { status: "none"|"pending"|"rewarded"|"rejected", canApply, applyUntil,
                       requirements: { googleLinked, reelsWatched, reelsNeeded } } }
@@ -220,11 +224,19 @@ POST /api/user/referral/apply   { code }               Authorization: Bearer <ac
 ```
 - Show the "Enter a friend's code" field only while `myReferral.canApply` is true. Codes are 7
   characters; case, spaces and dashes are ignored.
-- A referral is paid when the new user meets `requirements` (e.g. links Google and earns rewards
-  for N reels). It happens automatically during a later claim or Google link: that response has
-  `referralBonus` (coins) and the message mentions it. Use `myReferral.requirements` to show progress.
-- The inviter sees new coins as ledger entries of type `REFERRAL_REFERRER`; the new user's are
-  `REFERRAL_REFEREE`.
+- The new user keeps the existing per-referral reward. They qualify after linking Google and
+  earning rewards for the configured number of reels. The response to a claim completing this
+  requirement has `referralBonus` (new-user coins) and the message mentions it. The existing
+  per-inviter daily and lifetime caps still apply to this new-user reward; a capped bonus waits.
+- The inviter's valid count is server-maintained and advances once the qualification requirements
+  pass, even if the new-user bonus is waiting on a cap. Configured milestone coins are credited
+  automatically and once, in the same database transaction. A 0-coin milestone is TBD and never
+  pays; reaching it before configuration marks it historical. Newly added milestones below the
+  current count are also historical unless an admin explicitly grants them.
+- Inviter rewards use ledger type `REFERRAL_REFERRER`; new-user rewards use `REFERRAL_REFEREE`.
+- Admins can grant a configured historical milestone with
+  `POST /api/admin/referrals/{referrerId}/milestones/{milestoneId} { note? }`. The user must have
+  reached the threshold; a zero/TBD reward cannot be granted. A grant is one-time and activity-logged.
 - Optional: pass the code through the Play Install Referrer (`shareLink`) and call `/apply`
   automatically on first launch.
 

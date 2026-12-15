@@ -262,14 +262,58 @@ export default function RewardsPage() {
       <Card
         icon={<UserPlus className="h-4 w-4 text-emerald-300" />}
         title="Referrals"
-        description="Users share their code; a new user enters it in their first days. Both get paid once the new user meets the rules below, not at sign-up, so fake accounts don't earn anything."
+        description="New users keep their per-referral reward. Inviters earn milestone rewards after valid referrals meet the rules below."
       >
         <Toggle label="Referrals are on" checked={form.referral.enabled} onChange={(v) => update((c) => void (c.referral.enabled = v))} />
         <div className="grid gap-3 sm:grid-cols-3">
-          <Num label="Person who invited" suffix="coins" value={form.referral.referrerCoins} onChange={(v) => update((c) => void (c.referral.referrerCoins = v))} />
           <Num label="New user" suffix="coins" value={form.referral.refereeCoins} onChange={(v) => update((c) => void (c.referral.refereeCoins = v))} />
           <Num label="Code can be entered within" suffix="days" value={form.referral.applyWithinDays} onChange={(v) => update((c) => void (c.referral.applyWithinDays = v))} hint="Of creating the account. 0 = any time." />
         </div>
+        <fieldset className="space-y-3 rounded-xl border border-[#1e283b] p-3">
+          <legend className="px-1 text-sm font-medium text-neutral-200">Inviter milestone rewards</legend>
+          <p className="text-xs text-neutral-400">
+            A coin amount of 0 is an unconfigured TBD placeholder and does not pay. If a user reaches that milestone first, it is marked historical and is not paid later unless an admin grants it.
+          </p>
+          <ol className="space-y-2">
+            {form.referral.milestones.map((milestone, index) => (
+              <li key={milestone.id} className="grid items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                <Num
+                  label="Valid referrals"
+                  value={milestone.referralCount}
+                  onChange={(v) => update((c) => void (c.referral.milestones[index].referralCount = v))}
+                />
+                <Num
+                  label="Reward"
+                  suffix="coins (0 = TBD)"
+                  value={milestone.coins}
+                  onChange={(v) => update((c) => void (c.referral.milestones[index].coins = v))}
+                />
+                <IconBtn
+                  label={`Remove milestone at ${milestone.referralCount} referrals`}
+                  onClick={() => update((c) => void c.referral.milestones.splice(index, 1))}
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </IconBtn>
+              </li>
+            ))}
+          </ol>
+          {form.referral.milestones.length < 50 && (
+            <AddBtn
+              onClick={() =>
+                update((c) => {
+                  const referrals = Math.max(100, ...c.referral.milestones.map((milestone) => milestone.referralCount)) + 100;
+                  c.referral.milestones.push({
+                    id: `milestone-${crypto.randomUUID()}`,
+                    referralCount: referrals,
+                    coins: 0,
+                  });
+                })
+              }
+            >
+              Add milestone
+            </AddBtn>
+          )}
+        </fieldset>
         <fieldset className="space-y-3 rounded-xl border border-[#1e283b] p-3">
           <legend className="px-1 text-sm font-medium text-neutral-200">The new user qualifies when they</legend>
           <Toggle label="have linked a Google account" checked={form.referral.qualify.requireGoogleLink} onChange={(v) => update((c) => void (c.referral.qualify.requireGoogleLink = v))} />
@@ -278,8 +322,8 @@ export default function RewardsPage() {
           </div>
         </fieldset>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Num label="Paid referrals per person per day" value={form.referral.maxRewardsPerReferrerPerDay} onChange={(v) => update((c) => void (c.referral.maxRewardsPerReferrerPerDay = v))} hint="More wait until the next day." />
-          <Num label="Paid referrals per person in total" value={form.referral.maxRewardsPerReferrer} onChange={(v) => update((c) => void (c.referral.maxRewardsPerReferrer = v))} hint="0 = no limit." />
+          <Num label="New-user referral rewards per inviter per day" value={form.referral.maxRewardsPerReferrerPerDay} onChange={(v) => update((c) => void (c.referral.maxRewardsPerReferrerPerDay = v))} hint="Additional new-user rewards wait until the next day." />
+          <Num label="New-user referral rewards per inviter in total" value={form.referral.maxRewardsPerReferrer} onChange={(v) => update((c) => void (c.referral.maxRewardsPerReferrer = v))} hint="0 = no limit." />
         </div>
         <TextInput
           label="Share link (optional)"

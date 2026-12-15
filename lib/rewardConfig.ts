@@ -6,6 +6,12 @@
 
 export type ReelTier = { upToSeconds: number; coins: number };
 
+export type ReferralMilestone = {
+  id: string;
+  referralCount: number;
+  coins: number;
+};
+
 /** How reel claims treat the watch token from POST /api/user/reward/reel/start. */
 export type WatchTokenMode =
   /** Not needed; reels pay by length as soon as they're claimed. */
@@ -40,8 +46,8 @@ export type RewardConfig = {
   };
   referral: {
     enabled: boolean;
-    /** Paid to the person who shared the code. */
-    referrerCoins: number;
+    /** Paid to the inviter once they reach each valid-referral milestone. */
+    milestones: ReferralMilestone[];
     /** Paid to the new user. */
     refereeCoins: number;
     /** A code can be entered up to this many days after the account was created. */
@@ -83,7 +89,10 @@ export const DEFAULT_REWARD_CONFIG: RewardConfig = {
   },
   referral: {
     enabled: true,
-    referrerCoins: 100,
+    milestones: [
+      { id: "referrals-100", referralCount: 100, coins: 0 },
+      { id: "referrals-200", referralCount: 200, coins: 0 },
+    ],
     refereeCoins: 50,
     applyWithinDays: 7,
     qualify: { requireGoogleLink: true, minReelsWatched: 5 },
@@ -167,6 +176,34 @@ export function parseRewardConfig(
   if (typeof template !== "string" || template.length > 500) errors.push("referral.shareLinkTemplate must be text");
   else if (template && !/^https?:\/\//.test(template)) errors.push("The share link must start with https://");
 
+  const milestonesRaw = pick(referral, "milestones", base.referral.milestones);
+  let milestones: ReferralMilestone[] = [];
+  if (!Array.isArray(milestonesRaw) || milestonesRaw.length > 50) {
+    errors.push("referral.milestones must list 0 to 50 milestones");
+  } else {
+    milestones = milestonesRaw.map((milestone, i) => {
+      const item = obj(milestone);
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) errors.push(`referral milestone ${i + 1} needs a valid ID`);
+      return {
+        id,
+        referralCount: int(item.referralCount, `referral milestone ${i + 1} referrals`, errors, 1, 1_000_000),
+        coins: int(item.coins, `referral milestone ${i + 1} coins`, errors, 0, MAX_COINS),
+      };
+    });
+    milestones.sort((a, b) => a.referralCount - b.referralCount);
+    const ids = new Set<string>();
+    const referralCounts = new Set<number>();
+    for (const milestone of milestones) {
+      if (ids.has(milestone.id)) errors.push(`Duplicate referral milestone ID: ${milestone.id}`);
+      if (referralCounts.has(milestone.referralCount)) {
+        errors.push(`Two referral milestones both use ${milestone.referralCount} referrals`);
+      }
+      ids.add(milestone.id);
+      referralCounts.add(milestone.referralCount);
+    }
+  }
+
   const config: RewardConfig = {
     signupBonus: int(pick(root, "signupBonus", base.signupBonus), "signupBonus", errors, 0, MAX_COINS),
     checkIn: { streak },
@@ -187,7 +224,7 @@ export function parseRewardConfig(
     },
     referral: {
       enabled: Boolean(pick(referral, "enabled", base.referral.enabled)),
-      referrerCoins: int(pick(referral, "referrerCoins", base.referral.referrerCoins), "referral.referrerCoins", errors, 0, MAX_COINS),
+      milestones,
       refereeCoins: int(pick(referral, "refereeCoins", base.referral.refereeCoins), "referral.refereeCoins", errors, 0, MAX_COINS),
       applyWithinDays: int(pick(referral, "applyWithinDays", base.referral.applyWithinDays), "referral.applyWithinDays", errors, 0, 365),
       qualify: {
@@ -246,7 +283,8 @@ export function publicRewardConfig(c: RewardConfig) {
     },
     referral: {
       enabled: c.referral.enabled,
-      referrerCoins: c.referral.referrerCoins,
+      referrerCoins: 0,
+      milestones: c.referral.milestones,
       refereeCoins: c.referral.refereeCoins,
       applyWithinDays: c.referral.applyWithinDays,
       qualify: c.referral.qualify,

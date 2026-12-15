@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminOrLead, requireStaff } from "@/lib/auth";
-import { getRewardConfig, logActivity, saveRewardConfig } from "@/lib/db";
+import {
+  getRewardConfig,
+  logActivity,
+  ReferralMilestoneThresholdLockedError,
+  saveRewardConfig,
+} from "@/lib/db";
 import { DEFAULT_REWARD_CONFIG, parseRewardConfig, type RewardConfig } from "@/lib/rewardConfig";
 import { actorOf } from "@/lib/reelPermissions";
 
@@ -49,7 +54,15 @@ export async function PUT(req: NextRequest) {
   const changes = describeChanges(before, parsed.config);
   if (!changes.length) return NextResponse.json({ success: true, changed: false, config: before });
 
-  const saved = await saveRewardConfig(parsed.config);
+  let saved: RewardConfig;
+  try {
+    saved = await saveRewardConfig(parsed.config);
+  } catch (err) {
+    if (err instanceof ReferralMilestoneThresholdLockedError) {
+      return NextResponse.json({ error: err.message, code: "MILESTONE_THRESHOLD_LOCKED" }, { status: 409 });
+    }
+    throw err;
+  }
   await logActivity(actorOf(session), {
     action: "rewards.updated",
     entityType: "settings",

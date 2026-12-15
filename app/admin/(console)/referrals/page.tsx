@@ -12,6 +12,7 @@ type Item = {
   code: string;
   status: Status;
   createdAt: number;
+  qualifiedAt: number | null;
   rewardedAt: number | null;
   referrerCoins: number;
   refereeCoins: number;
@@ -22,7 +23,19 @@ type Stats = {
   rewarded: number;
   rejected: number;
   coinsPaid: number;
-  topReferrers: { userId: string; email: string | null; count: number; coins: number }[];
+  topReferrers: {
+    userId: string;
+    email: string | null;
+    count: number;
+    coins: number;
+    milestones: {
+      id: string;
+      referralCount: number;
+      coins: number;
+      status: "upcoming" | "unconfigured" | "awarded" | "historical";
+      awardedAt: number | null;
+    }[];
+  }[];
 };
 
 const TABS: { value: "" | Status; label: string }[] = [
@@ -111,7 +124,7 @@ export default function ReferralsPage() {
   const act = async (item: Item, action: "pay" | "reject") => {
     const note = window.prompt(
       action === "pay"
-        ? "Pay this referral now? Both people get their coins, even if the rules aren't met yet. Optional note:"
+        ? "Force-qualify this referral and pay the new user's reward, even if the rules aren't met yet? Any inviter milestone will be checked. Optional note:"
         : "Reject this referral? Nobody gets paid for it. Reason (optional):",
       ""
     );
@@ -126,6 +139,25 @@ export default function ReferralsPage() {
     if (res.ok) reload();
   };
 
+  const grantMilestone = async (userId: string, milestone: Stats["topReferrers"][number]["milestones"][number]) => {
+    const note = window.prompt(
+      `Grant ${milestone.coins} coins for this user's historical ${milestone.referralCount}-referral milestone?`,
+      ""
+    );
+    if (note === null) return;
+    const res = await fetch(
+      `/api/admin/referrals/${encodeURIComponent(userId)}/milestones/${encodeURIComponent(milestone.id)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note }),
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    setNotice(res.ok ? "Milestone granted." : data.error || "Couldn't grant the milestone.");
+    if (res.ok) reload();
+  };
+
   return (
     <div className="space-y-6 text-neutral-100">
       <div>
@@ -133,11 +165,11 @@ export default function ReferralsPage() {
           <UserPlus className="h-6 w-6 text-emerald-300" aria-hidden="true" /> Referrals
         </h1>
         <p className="mt-1 text-sm text-neutral-300">
-          Who invited whom. A referral waits until the new user meets the rules on the{" "}
+          New users are rewarded when they qualify. Inviters are rewarded at the milestones on the{" "}
           <a href="/admin/rewards" className="font-semibold text-purple-300 underline underline-offset-2">
             Rewards
           </a>{" "}
-          page, then both people are paid automatically.
+          page.
         </p>
       </div>
 
@@ -239,12 +271,15 @@ export default function ReferralsPage() {
                       </td>
                       <td className="px-4 py-3">
                         <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-bold ${STATUS_BADGE[it.status]}`}>{STATUS_LABEL[it.status]}</span>
+                        {it.status === "pending" && it.qualifiedAt && (
+                          <span className="mt-1 block max-w-[200px] text-xs text-amber-200">Valid; waiting for new-user reward cap</span>
+                        )}
                         {it.note && <span className="mt-1 block max-w-[200px] text-xs text-neutral-400">{it.note}</span>}
                       </td>
                       <td className="whitespace-nowrap px-4 py-3 text-neutral-300">
                         {it.status === "rewarded" ? (
                           <>
-                            {it.referrerCoins} to inviter
+                            {it.referrerCoins > 0 ? `${it.referrerCoins} legacy to inviter` : "Milestone rewards separate"}
                             <span className="block text-xs text-neutral-400">{it.refereeCoins} to new user</span>
                           </>
                         ) : (
@@ -265,13 +300,15 @@ export default function ReferralsPage() {
                             >
                               Pay now
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => act(it, "reject")}
-                              className="h-9 rounded-lg border border-rose-500/50 px-3 text-xs font-bold text-rose-200 hover:bg-rose-500/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
-                            >
-                              Reject
-                            </button>
+                            {!it.qualifiedAt && (
+                              <button
+                                type="button"
+                                onClick={() => act(it, "reject")}
+                                className="h-9 rounded-lg border border-rose-500/50 px-3 text-xs font-bold text-rose-200 hover:bg-rose-500/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+                              >
+                                Reject
+                              </button>
+                            )}
                           </div>
                         )}
                       </td>
@@ -319,10 +356,40 @@ export default function ReferralsPage() {
                       <Who id={t.userId} email={t.email} />
                     </span>
                     <span className="text-right text-xs text-neutral-300">
-                      <span className="block font-bold text-white">{t.count} paid</span>
+                      <span className="block font-bold text-white">{t.count} valid</span>
                       {t.coins.toLocaleString()} coins
                     </span>
                   </button>
+                  {t.milestones.length > 0 && (
+                    <div className="ml-10 space-y-1 px-2 pb-2">
+                      {t.milestones.map((milestone) => (
+                        <div
+                          key={milestone.id}
+                          className="flex items-center justify-between gap-2 text-xs text-neutral-400"
+                        >
+                          <span>
+                            {milestone.referralCount} referrals:{" "}
+                            {milestone.status === "awarded"
+                              ? `awarded ${milestone.coins.toLocaleString()}`
+                              : milestone.status === "historical"
+                                ? `historical${milestone.coins > 0 ? ` (${milestone.coins.toLocaleString()} coins)` : ""}`
+                                : milestone.status === "unconfigured"
+                                  ? "TBD"
+                                  : "upcoming"}
+                          </span>
+                          {milestone.status === "historical" && milestone.coins > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => grantMilestone(t.userId, milestone)}
+                              className="rounded border border-amber-400/40 px-2 py-1 font-semibold text-amber-200 hover:bg-amber-400/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-300"
+                            >
+                              Grant
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </li>
               ))}
             </ol>

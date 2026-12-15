@@ -15,8 +15,8 @@ const STATUS: Record<string, number> = {
  * POST /api/user/referral/apply   { code }
  * A new user enters a friend's code (once, within the first N days).
  * 200 { status: "pending" | "rewarded", refereeCoins, referral, user }
- *   pending  → both get paid once the user meets referral.myReferral.requirements
- *   rewarded → already qualified; refereeCoins were added now
+ *   pending  → requirements aren't met yet, or the new-user reward is waiting on a cap
+ *   rewarded → the new user's per-referral reward was paid
  * Errors: 404 INVALID_CODE, 409 ALREADY_REFERRED, 403 TOO_LATE / REFERRALS_DISABLED, 400 SELF_REFERRAL / CIRCULAR
  */
 export async function POST(req: NextRequest) {

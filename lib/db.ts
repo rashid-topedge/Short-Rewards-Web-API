@@ -26,6 +26,7 @@ import {
   minWatchSeconds,
   parseRewardConfig,
   reelCoinsForDuration,
+  type ReferralMilestone,
   type RewardConfig,
 } from "@/lib/rewardConfig";
 import { readWatchToken } from "@/lib/watchToken";
@@ -183,6 +184,7 @@ interface RedemptionRow {
 // The client and schema setup are created once per process. Caching the
 // promise (not the result) means concurrent cold-start requests share one init.
 let dbPromise: Promise<DbApi> | null = null;
+let writeQueue: Promise<void> = Promise.resolve();
 
 function getDb(): Promise<DbApi> {
   if (!dbPromise) {
@@ -217,20 +219,31 @@ async function initDb(): Promise<DbApi> {
       return results.map((r) => r.rows as unknown[]);
     },
     async tx<T>(fn: (tx: QueryApi) => Promise<T>): Promise<T> {
-      const transaction = await client.transaction("write");
+      const previousWrite = writeQueue;
+      let releaseWrite!: () => void;
+      writeQueue = new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      });
+      await previousWrite;
+
       try {
-        const result = await fn(makeQueryApi((stmt) => transaction.execute(stmt)));
-        await transaction.commit();
-        return result;
-      } catch (err) {
+        const transaction = await client.transaction("write");
         try {
-          await transaction.rollback();
-        } catch {
-          // ignore rollback failure; original error is more useful
+          const result = await fn(makeQueryApi((stmt) => transaction.execute(stmt)));
+          await transaction.commit();
+          return result;
+        } catch (err) {
+          try {
+            await transaction.rollback();
+          } catch {
+            // ignore rollback failure; original error is more useful
+          }
+          throw err;
+        } finally {
+          transaction.close();
         }
-        throw err;
       } finally {
-        transaction.close();
+        releaseWrite();
       }
     },
   };
@@ -241,7 +254,7 @@ async function initDb(): Promise<DbApi> {
 
 // Bump this whenever `statements` below changes. On a cold start we read one
 // row instead of re-running ~40 DDL statements against Turso.
-const SCHEMA_VERSION = 21;
+const SCHEMA_VERSION = 22;
 
 async function createSchema(db: DbApi): Promise<void> {
   await db.run(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
@@ -628,6 +641,31 @@ async function createSchema(db: DbApi): Promise<void> {
     // v21: normalize any existing decimal duration_seconds to integer seconds.
     `UPDATE reels SET duration_seconds = CAST(ROUND(duration_seconds) AS INTEGER) WHERE duration_seconds IS NOT NULL AND duration_seconds != CAST(ROUND(duration_seconds) AS INTEGER)`,
     `UPDATE episodes SET duration_seconds = CAST(ROUND(duration_seconds) AS INTEGER) WHERE duration_seconds IS NOT NULL AND duration_seconds != CAST(ROUND(duration_seconds) AS INTEGER)`,
+    // v22: separate referral qualification from the new user's per-referral payout.
+    `ALTER TABLE referrals ADD COLUMN qualified_at REAL`,
+    `CREATE TABLE IF NOT EXISTS referral_milestone_awards (
+      user_id TEXT NOT NULL,
+      milestone_id TEXT NOT NULL,
+      referral_count INTEGER NOT NULL,
+      coins INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK (status IN ('awarded', 'historical')),
+      qualified_referral_count INTEGER NOT NULL,
+      awarded_at REAL,
+      granted_by TEXT,
+      note TEXT,
+      created_at REAL NOT NULL,
+      PRIMARY KEY (user_id, milestone_id)
+    ) WITHOUT ROWID`,
+    `CREATE INDEX IF NOT EXISTS idx_referral_milestone_awards_status ON referral_milestone_awards (status, created_at)`,
+    `UPDATE referrals SET qualified_at = rewarded_at WHERE status = 'rewarded' AND qualified_at IS NULL`,
+    `INSERT OR IGNORE INTO referral_milestone_awards
+      (user_id, milestone_id, referral_count, coins, status, qualified_referral_count, created_at)
+      SELECT user_id, 'referrals-100', 100, 0, 'historical', referral_count, CAST(strftime('%s','now') AS INTEGER) * 1000
+      FROM users WHERE referral_count >= 100`,
+    `INSERT OR IGNORE INTO referral_milestone_awards
+      (user_id, milestone_id, referral_count, coins, status, qualified_referral_count, created_at)
+      SELECT user_id, 'referrals-200', 200, 0, 'historical', referral_count, CAST(strftime('%s','now') AS INTEGER) * 1000
+      FROM users WHERE referral_count >= 200`,
   ];
 
   for (const sql of statements) {
@@ -964,9 +1002,59 @@ async function loadRewardConfig(): Promise<RewardConfig> {
 }
 
 export async function saveRewardConfig(config: RewardConfig): Promise<RewardConfig> {
-  await setAdminConfig(REWARD_CONFIG_KEY, JSON.stringify(config));
+  const db = await getDb();
+  const now = Date.now();
+  await db.tx(async (tx) => {
+    const stored = (await tx.get("SELECT value FROM admin_config WHERE key = ?", [REWARD_CONFIG_KEY])) as
+      | { value: string }
+      | undefined;
+    let previous = DEFAULT_REWARD_CONFIG;
+    if (stored) {
+      try {
+        const parsed = parseRewardConfig(JSON.parse(stored.value));
+        if (parsed.ok) previous = parsed.config;
+      } catch {
+        previous = DEFAULT_REWARD_CONFIG;
+      }
+    }
+
+    const previousById = new Map(previous.referral.milestones.map((milestone) => [milestone.id, milestone]));
+    for (const milestone of config.referral.milestones) {
+      const old = previousById.get(milestone.id);
+      if (old && old.referralCount !== milestone.referralCount) {
+        const existing = await tx.get(
+          "SELECT 1 AS found FROM referral_milestone_awards WHERE milestone_id = ? LIMIT 1",
+          [milestone.id]
+        );
+        if (existing) throw new ReferralMilestoneThresholdLockedError();
+      }
+
+      if (!old || old.referralCount !== milestone.referralCount) {
+        await tx.run(
+          `INSERT OR IGNORE INTO referral_milestone_awards
+            (user_id, milestone_id, referral_count, coins, status, qualified_referral_count, created_at)
+           SELECT user_id, ?, ?, 0, 'historical', referral_count, ?
+           FROM users
+           WHERE referral_count >= ?`,
+          [milestone.id, milestone.referralCount, now, milestone.referralCount]
+        );
+      }
+    }
+
+    await tx.run(
+      `INSERT INTO admin_config (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      [REWARD_CONFIG_KEY, JSON.stringify(config), now]
+    );
+  });
   rewardConfigCache = null;
   return getRewardConfig();
+}
+
+export class ReferralMilestoneThresholdLockedError extends Error {
+  constructor() {
+    super("A milestone threshold cannot be changed after it has an award or historical record. Remove it and add a new milestone instead.");
+  }
 }
 
 export async function updateSystemSettings(updates: Partial<SystemSettings>): Promise<SystemSettings> {
@@ -1971,17 +2059,18 @@ async function runClaim<R extends { success: boolean; user: UserProfile }>(args:
 
       const body = await args.body(tx, now);
 
-      // A referred user who now meets the referral rules gets the bonus (and
-      // so does the referrer) in this same transaction. Only users with a
-      // pending referral pay for this check.
+      // A referred user who now meets the referral rules gets their bonus and
+      // the inviter's milestone is checked in this same transaction.
       if (body.granted && body.row.referral_status === "pending") {
         const paid = await qualifyReferralInTx(tx, userId, now, cfg);
         if (paid) {
           body.row = paid.row;
-          const r = body.result as Record<string, unknown>;
-          r.newCoinsBalance = paid.row.coins;
-          r.referralBonus = paid.refereeCoins;
-          r.message = `${String(r.message ?? "")} Referral bonus: +${paid.refereeCoins} coins!`.trim();
+          if (paid.refereeCoins > 0) {
+            const r = body.result as Record<string, unknown>;
+            r.newCoinsBalance = paid.row.coins;
+            r.referralBonus = paid.refereeCoins;
+            r.message = `${String(r.message ?? "")} Referral bonus: +${paid.refereeCoins} coins!`.trim();
+          }
         }
       }
 
@@ -5263,11 +5352,9 @@ export async function reviewReel(
 // REFERRALS
 // ==========================================
 // A user shares their code; a new user enters it within N days of creating
-// their account. Both are paid once the new user qualifies (rules in the
-// reward config), never at signup, because anonymous accounts are free to
-// create. Payment happens inside the claim that makes the new user qualify
-// (or when they link Google), with a conditional status update so it can
-// never pay twice.
+// their account. The new user is paid after qualifying; the inviter is paid
+// only at configured valid-referral milestones. Counts and awards are server
+// owned and milestone credits are guarded by a unique award record.
 
 const REFERRAL_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I/L
 const REFERRAL_CODE_LENGTH = 7;
@@ -5301,12 +5388,60 @@ async function ensureReferralCode(userId: string): Promise<string> {
   throw new Error("Couldn't create a referral code");
 }
 
-type ReferralPayout = { row: UserRow; refereeCoins: number; referrerCoins: number; referrerUserId: string };
+type ReferralPayout = { row: UserRow; refereeCoins: number; refereeRewarded: boolean };
+
+type ReferralMilestoneAwardRow = {
+  milestone_id: string;
+  status: "awarded" | "historical";
+  coins: number;
+  awarded_at: number | null;
+  qualified_referral_count: number;
+};
+
+async function reconcileReferralMilestonesInTx(
+  tx: QueryApi,
+  userId: string,
+  validReferralCount: number,
+  milestones: ReferralMilestone[],
+  now: number
+): Promise<void> {
+  for (const milestone of milestones) {
+    if (milestone.referralCount > validReferralCount) continue;
+
+    if (milestone.coins <= 0) {
+      await tx.run(
+        `INSERT OR IGNORE INTO referral_milestone_awards
+          (user_id, milestone_id, referral_count, coins, status, qualified_referral_count, created_at)
+         VALUES (?, ?, ?, 0, 'historical', ?, ?)`,
+        [userId, milestone.id, milestone.referralCount, validReferralCount, now]
+      );
+      continue;
+    }
+
+    const inserted = await tx.run(
+      `INSERT OR IGNORE INTO referral_milestone_awards
+        (user_id, milestone_id, referral_count, coins, status, qualified_referral_count, awarded_at, created_at)
+       VALUES (?, ?, ?, ?, 'awarded', ?, ?, ?)`,
+      [userId, milestone.id, milestone.referralCount, milestone.coins, validReferralCount, now, now]
+    );
+    if (inserted.changes !== 1) continue;
+
+    await creditCoins(
+      tx,
+      userId,
+      milestone.coins,
+      "REFERRAL_REFERRER",
+      `Referral milestone reward: ${milestone.referralCount} valid referrals`,
+      now
+    );
+    await tx.run("UPDATE users SET referral_coins = referral_coins + ? WHERE user_id = ?", [milestone.coins, userId]);
+  }
+}
 
 /**
- * Pays a pending referral if the referred user now qualifies (or always, with
- * `force`, for an admin approving it by hand). Must run inside a write
- * transaction. Returns the referred user's updated row, or null if nothing was paid.
+ * Records a valid referral once, checks inviter milestones, and pays the new
+ * user's per-referral reward when its existing caps allow. Must run inside a
+ * write transaction.
  */
 async function qualifyReferralInTx(
   tx: QueryApi,
@@ -5317,12 +5452,14 @@ async function qualifyReferralInTx(
 ): Promise<ReferralPayout | null> {
   const r = cfg.referral;
   if (!r.enabled && !opts.force) return null;
-  const ref = (await tx.get("SELECT referrer_user_id FROM referrals WHERE referee_user_id = ? AND status = 'pending'", [
-    refereeId,
-  ])) as { referrer_user_id: string } | undefined;
+  const ref = (await tx.get(
+    "SELECT referrer_user_id, qualified_at FROM referrals WHERE referee_user_id = ? AND status = 'pending'",
+    [refereeId]
+  )) as { referrer_user_id: string; qualified_at: number | null } | undefined;
   if (!ref) return null;
 
-  if (!opts.force) {
+  const firstQualification = ref.qualified_at === null;
+  if (firstQualification && !opts.force) {
     if (r.qualify.requireGoogleLink) {
       const me = (await tx.get("SELECT google_sub FROM users WHERE user_id = ?", [refereeId])) as
         | { google_sub: string | null }
@@ -5336,37 +5473,69 @@ async function qualifyReferralInTx(
       )) as { n: number };
       if (seen.n < r.qualify.minReelsWatched) return null;
     }
-    const referrer = (await tx.get("SELECT referral_count FROM users WHERE user_id = ?", [ref.referrer_user_id])) as
-      | { referral_count: number | null }
-      | undefined;
-    if (!referrer) return null;
-    // Over the referrer's caps: stays pending and is paid on a later claim/day.
-    if (r.maxRewardsPerReferrer > 0 && (referrer.referral_count ?? 0) >= r.maxRewardsPerReferrer) return null;
-    const slot = await takeDailyRewardSlot(tx, ref.referrer_user_id, "REFERRAL", getTodayIso(), now, r.maxRewardsPerReferrerPerDay);
-    if (!slot.ok) return null;
   }
 
-  const marked = await tx.run(
-    `UPDATE referrals SET status = 'rewarded', rewarded_at = ?, referrer_coins = ?, referee_coins = ?
-     WHERE referee_user_id = ? AND status = 'pending'`,
-    [now, r.referrerCoins, r.refereeCoins, refereeId]
+  const referrer = (await tx.get("SELECT referral_count FROM users WHERE user_id = ?", [ref.referrer_user_id])) as
+    | { referral_count: number | null }
+    | undefined;
+  if (!referrer) return null;
+
+  let validReferralCount = referrer.referral_count ?? 0;
+  let referralCountBefore = validReferralCount;
+  if (firstQualification) {
+    const markedQualified = await tx.run(
+      "UPDATE referrals SET qualified_at = ? WHERE referee_user_id = ? AND status = 'pending' AND qualified_at IS NULL",
+      [now, refereeId]
+    );
+    if (markedQualified.changes === 1) {
+      await tx.run("UPDATE users SET referral_count = referral_count + 1 WHERE user_id = ?", [ref.referrer_user_id]);
+      validReferralCount += 1;
+    } else {
+      const current = (await tx.get("SELECT referral_count FROM users WHERE user_id = ?", [ref.referrer_user_id])) as {
+        referral_count: number | null;
+      };
+      validReferralCount = current.referral_count ?? 0;
+      referralCountBefore = Math.max(0, validReferralCount - 1);
+    }
+  } else {
+    referralCountBefore = Math.max(0, validReferralCount - 1);
+  }
+
+  await reconcileReferralMilestonesInTx(tx, ref.referrer_user_id, validReferralCount, r.milestones, now);
+
+  if (!opts.force) {
+    // Keep the existing per-referrer limits for the new user's per-referral bonus.
+    if (r.maxRewardsPerReferrer > 0 && referralCountBefore >= r.maxRewardsPerReferrer) {
+      const row = (await tx.get("SELECT * FROM users WHERE user_id = ?", [refereeId])) as UserRow;
+      return { row, refereeCoins: 0, refereeRewarded: false };
+    }
+    const slot = await takeDailyRewardSlot(
+      tx,
+      ref.referrer_user_id,
+      "REFERRAL",
+      getTodayIso(),
+      now,
+      r.maxRewardsPerReferrerPerDay
+    );
+    if (!slot.ok) {
+      const row = (await tx.get("SELECT * FROM users WHERE user_id = ?", [refereeId])) as UserRow;
+      return { row, refereeCoins: 0, refereeRewarded: false };
+    }
+  }
+
+  const markedRewarded = await tx.run(
+    `UPDATE referrals SET status = 'rewarded', rewarded_at = ?, referrer_coins = 0, referee_coins = ?
+     WHERE referee_user_id = ? AND status = 'pending' AND qualified_at IS NOT NULL`,
+    [now, r.refereeCoins, refereeId]
   );
-  if (marked.changes !== 1) return null;
+  if (markedRewarded.changes !== 1) return null;
 
   if (r.refereeCoins > 0) {
     await creditCoins(tx, refereeId, r.refereeCoins, "REFERRAL_REFEREE", "Referral bonus for joining with a friend's code", now);
   }
   const row = (await tx.get("UPDATE users SET referral_status = 'rewarded' WHERE user_id = ? RETURNING *", [refereeId])) as UserRow;
-
-  if (r.referrerCoins > 0) {
-    await creditCoins(tx, ref.referrer_user_id, r.referrerCoins, "REFERRAL_REFERRER", "Referral bonus: a friend you invited joined", now);
-  }
-  await tx.run("UPDATE users SET referral_count = referral_count + 1, referral_coins = referral_coins + ? WHERE user_id = ?", [
-    r.referrerCoins,
-    ref.referrer_user_id,
-  ]);
   invalidateCounts("referrals");
-  return { row, refereeCoins: r.refereeCoins, referrerCoins: r.referrerCoins, referrerUserId: ref.referrer_user_id };
+  return { row, refereeCoins: r.refereeCoins, refereeRewarded: true };
 }
 
 /** Checks a pending referral outside a claim (e.g. right after linking Google). */
@@ -5377,8 +5546,8 @@ export async function checkReferralQualification(userId: string): Promise<{ paid
     | undefined;
   if (status?.referral_status !== "pending") return { paid: false, refereeCoins: 0 };
   const cfg = await getRewardConfig();
-  const paid = await db.tx((tx) => qualifyReferralInTx(tx, userId, Date.now(), cfg));
-  return { paid: Boolean(paid), refereeCoins: paid?.refereeCoins ?? 0 };
+  const result = await db.tx((tx) => qualifyReferralInTx(tx, userId, Date.now(), cfg));
+  return { paid: Boolean(result?.refereeRewarded), refereeCoins: result?.refereeCoins ?? 0 };
 }
 
 export type ApplyReferralResult =
@@ -5431,17 +5600,40 @@ export async function applyReferralCode(userId: string, rawCode: unknown): Promi
     );
     invalidateCounts("referrals");
 
-    const paid = await qualifyReferralInTx(tx, userId, now, cfg);
-    return { ok: true, status: paid ? "rewarded" : "pending", refereeCoins: paid?.refereeCoins ?? 0 };
+    const result = await qualifyReferralInTx(tx, userId, now, cfg);
+    return {
+      ok: true,
+      status: result?.refereeRewarded ? "rewarded" : "pending",
+      refereeCoins: result?.refereeCoins ?? 0,
+    };
   });
 }
+
+export type ReferralMilestoneStatus = "upcoming" | "unconfigured" | "awarded" | "historical";
 
 export type ReferralSummary = {
   code: string;
   shareLink: string | null;
   enabled: boolean;
+  /** Compatibility field; inviter rewards are milestone-based now. */
   referrerCoins: number;
   refereeCoins: number;
+  validReferralCount: number;
+  nextMilestone: {
+    id: string;
+    referralCount: number;
+    coins: number;
+    remaining: number;
+    status: "upcoming" | "unconfigured";
+  } | null;
+  milestones: {
+    id: string;
+    referralCount: number;
+    coins: number;
+    remaining: number;
+    status: ReferralMilestoneStatus;
+    awardedAt: number | null;
+  }[];
   /** People who used my code. */
   invited: { total: number; pending: number; rewarded: number; rejected: number };
   coinsEarned: number;
@@ -5460,16 +5652,28 @@ export async function getReferralSummary(userId: string): Promise<ReferralSummar
   const cfg = await getRewardConfig();
   const r = cfg.referral;
   const db = await getDb();
-  const [counts, meRows, reelRows] = await db.batch(
+  await db.tx(async (tx) => {
+    const user = (await tx.get("SELECT referral_count FROM users WHERE user_id = ?", [userId])) as
+      | { referral_count: number | null }
+      | undefined;
+    if (user) {
+      await reconcileReferralMilestonesInTx(tx, userId, user.referral_count ?? 0, r.milestones, Date.now());
+    }
+  });
+  const [counts, meRows, reelRows, milestoneRows] = await db.batch(
     [
       { sql: "SELECT status, COUNT(*) AS n FROM referrals WHERE referrer_user_id = ? GROUP BY status", args: [userId] },
       {
-        sql: "SELECT created_at, referred_by, referral_status, referral_coins, google_sub FROM users WHERE user_id = ?",
+        sql: "SELECT created_at, referred_by, referral_status, referral_count, referral_coins, google_sub FROM users WHERE user_id = ?",
         args: [userId],
       },
       {
         sql: "SELECT COUNT(*) AS n FROM (SELECT 1 FROM user_reel_rewards WHERE user_id = ? LIMIT ?)",
         args: [userId, Math.max(1, r.qualify.minReelsWatched)],
+      },
+      {
+        sql: "SELECT milestone_id, status, coins, awarded_at, qualified_referral_count FROM referral_milestone_awards WHERE user_id = ?",
+        args: [userId],
       },
     ],
     "read"
@@ -5479,17 +5683,53 @@ export async function getReferralSummary(userId: string): Promise<ReferralSummar
     created_at: number;
     referred_by: string | null;
     referral_status: string | null;
+    referral_count: number | null;
     referral_coins: number | null;
     google_sub: string | null;
   };
+  const validReferralCount = me.referral_count ?? 0;
+  const awardById = new Map(
+    (milestoneRows as ReferralMilestoneAwardRow[]).map((award) => [award.milestone_id, award])
+  );
+  const milestones = r.milestones.map((milestone) => {
+    const award = awardById.get(milestone.id);
+    const status: ReferralMilestoneStatus =
+      award?.status ??
+      (validReferralCount >= milestone.referralCount
+        ? "historical"
+        : milestone.coins > 0
+          ? "upcoming"
+          : "unconfigured");
+    return {
+      id: milestone.id,
+      referralCount: milestone.referralCount,
+      coins: milestone.coins,
+      remaining: Math.max(0, milestone.referralCount - validReferralCount),
+      status,
+      awardedAt: award?.awarded_at ?? null,
+    };
+  });
+  const next = milestones.find((milestone) => milestone.status === "upcoming" || milestone.status === "unconfigured");
+  const nextMilestone = next
+    ? {
+        id: next.id,
+        referralCount: next.referralCount,
+        coins: next.coins,
+        remaining: next.remaining,
+        status: next.status as "upcoming" | "unconfigured",
+      }
+    : null;
   const applyUntil = r.applyWithinDays > 0 ? me.created_at + r.applyWithinDays * 86_400_000 : null;
   const status = (me.referral_status as ReferralSummary["myReferral"]["status"] | null) ?? "none";
   return {
     code,
     shareLink: r.shareLinkTemplate ? r.shareLinkTemplate.replaceAll("{code}", code) : null,
     enabled: r.enabled,
-    referrerCoins: r.referrerCoins,
+    referrerCoins: 0,
     refereeCoins: r.refereeCoins,
+    validReferralCount,
+    nextMilestone,
+    milestones,
     invited: {
       total: [...by.values()].reduce((a, b) => a + b, 0),
       pending: by.get("pending") ?? 0,
@@ -5520,6 +5760,7 @@ export type ReferralAdminItem = {
   code: string;
   status: "pending" | "rewarded" | "rejected";
   createdAt: number;
+  qualifiedAt: number | null;
   rewardedAt: number | null;
   referrerCoins: number;
   refereeCoins: number;
@@ -5534,6 +5775,7 @@ type ReferralAdminRow = {
   code: string;
   status: string;
   created_at: number;
+  qualified_at: number | null;
   rewarded_at: number | null;
   referrer_coins: number;
   referee_coins: number;
@@ -5585,6 +5827,7 @@ export async function listReferralsAdmin(options: {
       code: x.code,
       status: x.status as ReferralAdminItem["status"],
       createdAt: x.created_at,
+      qualifiedAt: x.qualified_at,
       rewardedAt: x.rewarded_at,
       referrerCoins: x.referrer_coins,
       refereeCoins: x.referee_coins,
@@ -5598,13 +5841,27 @@ export async function getReferralStatsAdmin(): Promise<{
   rewarded: number;
   rejected: number;
   coinsPaid: number;
-  topReferrers: { userId: string; email: string | null; count: number; coins: number }[];
+  topReferrers: {
+    userId: string;
+    email: string | null;
+    count: number;
+    coins: number;
+    milestones: {
+      id: string;
+      referralCount: number;
+      coins: number;
+      status: ReferralMilestoneStatus;
+      awardedAt: number | null;
+    }[];
+  }[];
 }> {
   const db = await getDb();
-  const [byStatus, paid, top] = await db.batch(
+  const config = await getRewardConfig();
+  const [byStatus, paid, milestonePaid, top] = await db.batch(
     [
       { sql: "SELECT status, COUNT(*) AS n FROM referrals GROUP BY status", args: [] },
       { sql: "SELECT COALESCE(SUM(referrer_coins + referee_coins), 0) AS coins FROM referrals WHERE status = 'rewarded'", args: [] },
+      { sql: "SELECT COALESCE(SUM(coins), 0) AS coins FROM referral_milestone_awards WHERE status = 'awarded'", args: [] },
       {
         sql: `SELECT user_id, google_email, referral_count, referral_coins FROM users
               WHERE referral_count > 0 ORDER BY referral_count DESC LIMIT 10`,
@@ -5613,22 +5870,114 @@ export async function getReferralStatsAdmin(): Promise<{
     ],
     "read"
   );
+  const topRows = top as { user_id: string; google_email: string | null; referral_count: number; referral_coins: number }[];
+  const milestoneAwards = topRows.length
+    ? ((await db.all(
+        `SELECT user_id, milestone_id, status, coins, awarded_at
+         FROM referral_milestone_awards
+         WHERE user_id IN (${topRows.map(() => "?").join(",")})`,
+        topRows.map((row) => row.user_id)
+      )) as {
+        user_id: string;
+        milestone_id: string;
+        status: "awarded" | "historical";
+        coins: number;
+        awarded_at: number | null;
+      }[])
+    : [];
+  const awardByUser = new Map<string, Map<string, (typeof milestoneAwards)[number]>>();
+  for (const award of milestoneAwards) {
+    const userAwards = awardByUser.get(award.user_id) ?? new Map();
+    userAwards.set(award.milestone_id, award);
+    awardByUser.set(award.user_id, userAwards);
+  }
   const m = new Map((byStatus as { status: string; n: number }[]).map((x) => [x.status, Number(x.n)]));
   return {
     pending: m.get("pending") ?? 0,
     rewarded: m.get("rewarded") ?? 0,
     rejected: m.get("rejected") ?? 0,
-    coinsPaid: Number((paid[0] as { coins: number }).coins),
-    topReferrers: (top as { user_id: string; google_email: string | null; referral_count: number; referral_coins: number }[]).map((t) => ({
+    coinsPaid: Number((paid[0] as { coins: number }).coins) + Number((milestonePaid[0] as { coins: number }).coins),
+    topReferrers: topRows.map((t) => ({
       userId: t.user_id,
       email: t.google_email,
       count: t.referral_count,
       coins: t.referral_coins,
+      milestones: config.referral.milestones.map((milestone) => {
+        const award = awardByUser.get(t.user_id)?.get(milestone.id);
+        return {
+          id: milestone.id,
+          referralCount: milestone.referralCount,
+          coins: milestone.coins,
+          status:
+            award?.status ??
+            (t.referral_count >= milestone.referralCount
+              ? "historical"
+              : milestone.coins > 0
+                ? "upcoming"
+                : "unconfigured"),
+          awardedAt: award?.awarded_at ?? null,
+        };
+      }),
     })),
   };
 }
 
-/** Admin: reject a pending referral (nothing is paid), or pay it now regardless of the rules. */
+export type GrantReferralMilestoneResult =
+  | { ok: true; coins: number; referralCount: number }
+  | { ok: false; code: "MILESTONE_NOT_FOUND" | "USER_NOT_FOUND" | "NOT_REACHED" | "NOT_CONFIGURED" | "ALREADY_AWARDED" };
+
+/** Admin: explicitly grants an already-reached milestone that is historical or not yet recorded. */
+export async function grantReferralMilestone(
+  userId: string,
+  milestoneId: string,
+  grantedBy: string,
+  note?: string
+): Promise<GrantReferralMilestoneResult> {
+  const db = await getDb();
+  const cfg = await getRewardConfig();
+  const milestone = cfg.referral.milestones.find((item) => item.id === milestoneId);
+  if (!milestone) return { ok: false, code: "MILESTONE_NOT_FOUND" };
+  if (milestone.coins <= 0) return { ok: false, code: "NOT_CONFIGURED" };
+
+  const now = Date.now();
+  return db.tx(async (tx): Promise<GrantReferralMilestoneResult> => {
+    const user = (await tx.get("SELECT referral_count FROM users WHERE user_id = ?", [userId])) as
+      | { referral_count: number | null }
+      | undefined;
+    if (!user) return { ok: false, code: "USER_NOT_FOUND" };
+    const referralCount = user.referral_count ?? 0;
+    if (referralCount < milestone.referralCount) return { ok: false, code: "NOT_REACHED" };
+
+    const inserted = await tx.run(
+      `INSERT INTO referral_milestone_awards
+        (user_id, milestone_id, referral_count, coins, status, qualified_referral_count, awarded_at, granted_by, note, created_at)
+       VALUES (?, ?, ?, ?, 'awarded', ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, milestone_id) DO UPDATE SET
+         coins = excluded.coins,
+         status = 'awarded',
+         qualified_referral_count = excluded.qualified_referral_count,
+         awarded_at = excluded.awarded_at,
+         granted_by = excluded.granted_by,
+         note = excluded.note
+       WHERE referral_milestone_awards.status = 'historical'`,
+      [userId, milestone.id, milestone.referralCount, milestone.coins, referralCount, now, grantedBy, note || null, now]
+    );
+    if (inserted.changes !== 1) return { ok: false, code: "ALREADY_AWARDED" };
+
+    await creditCoins(
+      tx,
+      userId,
+      milestone.coins,
+      "REFERRAL_REFERRER",
+      `Admin-granted referral milestone: ${milestone.referralCount} valid referrals`,
+      now
+    );
+    await tx.run("UPDATE users SET referral_coins = referral_coins + ? WHERE user_id = ?", [milestone.coins, userId]);
+    return { ok: true, coins: milestone.coins, referralCount };
+  });
+}
+
+/** Admin: reject an unqualified referral, or force its qualification and new-user payout. */
 export async function reviewReferralAdmin(
   refereeId: string,
   action: "reject" | "pay",
@@ -5645,7 +5994,7 @@ export async function reviewReferralAdmin(
       return { ok: true as const };
     }
     const res = await tx.run(
-      "UPDATE referrals SET status = 'rejected', note = ? WHERE referee_user_id = ? AND status = 'pending'",
+      "UPDATE referrals SET status = 'rejected', note = ? WHERE referee_user_id = ? AND status = 'pending' AND qualified_at IS NULL",
       [note || null, refereeId]
     );
     if (res.changes !== 1) return { ok: false as const, reason: "not_pending" as const };
