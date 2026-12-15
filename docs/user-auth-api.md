@@ -265,7 +265,8 @@ Authorization: Bearer <accessToken>    (optional)
 ```
 GET  /api/reels/{reelId}                       Authorization: Bearer <accessToken>   (optional)
 → { ...reel, rewardCoins }                     + rewardClaimed, liked when signed in
-POST /api/reels/{reelId}  { "action": "view" }                → counts a view
+POST /api/reels/{reelId}  { "action": "view" }                → counts a view (send when the reel plays;
+                                                                   GET never counts one)
 POST /api/reels/{reelId}  { "action": "like" | "unlike" }     Authorization: Bearer <accessToken>
 → { success, reelId, liked, likeCount }
 ```
@@ -313,16 +314,18 @@ GET /api/dramas/{dramaId}                     → { dramaId, slug, title, cover,
 GET /api/dramas/{dramaId}/episodes            → { dramaId, episodes: [ { ep, title, playUrl, thumbnailUrl,
                                                   durationSeconds, viewCount, isPublished, rewardCoins } ] }
     Authorization: Bearer <accessToken> (optional) → each episode also has rewardClaimed
-POST /api/dramas/{dramaId} { action: "view" } → { success, message, playCount }
-POST /api/dramas/{dramaId}/episodes/{ep} { action: "view" } → { success, message, viewCount }
+POST /api/dramas/{dramaId}/view               → { success, counted, playCount }
+POST /api/dramas/{dramaId}/episodes/{ep} { action: "view" } → { success, message, counted, viewCount }
+POST /api/dramas/{dramaId} { action: "view" }   (legacy, same as /view) → { success, message, counted, playCount }
+    Headers for view calls: Authorization: Bearer <accessToken> (optional), X-Device-Id: <stable id> (send always)
 ```
-- Each GET of a drama detail increments its `playCount` before returning the updated details. This
-  response is not cached; use either this GET or the drama POST view action for a single view.
-- Each GET of the episode list increments the `viewCount` of every published episode returned
-  (including reel-backed episodes), then returns refreshed counts. This response is not cached; avoid
-  sending the episode POST view action for the same list-view event.
-- View actions increment the stored count before returning it, so their response includes the updated
-  database value immediately (also for reel-backed episodes).
+- **GETs never change counts.** Fetching a drama, its episodes or a reel (for prefetching, filling
+  in covers or tags, the Reels feed, the player) is free.
+- Send `POST /api/dramas/{dramaId}/view` **once** when the user opens the drama's detail screen (or
+  starts playback when they skip it), and the episode view action when an episode starts playing.
+- A view counts at most **once per viewer per drama (or per episode) per 30 minutes**. The viewer is
+  the signed-in user, else the `X-Device-Id` header (8–128 chars of `A-Z a-z 0-9 . _ : -`), else IP +
+  user agent. Repeats return `counted: false` with the current count; that's not an error.
 - Send the token on the episode list so you can show "earned" / "+15 coins" per episode.
 - Signed-out drama-list responses are cached by the CDN for up to a minute, so newly published drama
   metadata can take a minute to appear for signed-out viewers.

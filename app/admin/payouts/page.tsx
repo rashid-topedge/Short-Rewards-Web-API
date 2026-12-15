@@ -570,8 +570,8 @@ export default function AdminPayoutsPage() {
                   <label className="text-xs font-semibold text-neutral-300">Coin to PKR Rate</label>
                   <input
                     type="number"
-                    step="0.01"
-                    min="0.01"
+                    step="0.001"
+                    min="0.001"
                     required
                     value={settingsForm.coinToPkrRate}
                     onChange={(e) => setSettingsForm({ ...settingsForm, coinToPkrRate: parseFloat(e.target.value) })}

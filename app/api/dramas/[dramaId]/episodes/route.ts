@@ -4,7 +4,6 @@ import {
   claimedReelIds,
   getDrama,
   getRewardConfig,
-  incrementDramaEpisodeViews,
   likedEpisodeNumbers,
   listEpisodes,
 } from "@/lib/db";
@@ -36,16 +35,14 @@ export async function GET(
   const userId = who?.userId;
 
   try {
-    const [drama, rewards, initialEpisodes, liked] = await Promise.all([
+    // Listing episodes never counts views; see POST /api/dramas/:id/episodes/:ep.
+    const [drama, rewards, rawEpisodes, liked] = await Promise.all([
       getDrama(id),
       getRewardConfig(),
       listEpisodes(id),
       userId ? likedEpisodeNumbers(userId, id) : Promise.resolve(null),
     ]);
     if (!drama) return Response.json({ error: "Drama not found" }, { status: 404 });
-
-    if (initialEpisodes.length > 0) await incrementDramaEpisodeViews(id);
-    const rawEpisodes = initialEpisodes.length > 0 ? await listEpisodes(id) : initialEpisodes;
 
     const reelIds = rawEpisodes
       .map((e) => e.reelId)

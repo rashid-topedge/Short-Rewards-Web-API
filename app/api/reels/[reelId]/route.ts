@@ -14,7 +14,7 @@ import { reelCoinsForDuration } from "@/lib/rewardConfig";
 import { authError, optionalUser } from "@/lib/userAuth";
 
 /**
- * GET /api/reels/:id → the reel with signed links and `rewardCoins`.
+ * GET /api/reels/:id → the reel with signed links and `rewardCoins`. Doesn't count a view.
  * With `Authorization: Bearer <accessToken>` also `rewardClaimed` and `liked`.
  */
 export async function GET(
@@ -42,10 +42,7 @@ export async function GET(
       userId ? likedReelIds(userId, [id]) : Promise.resolve(null),
     ]);
 
-    // Views are counted in memory and written in batches (see lib/viewCounter.ts).
-    recordReelView(id);
-    if (reelViewsFlushDue()) after(() => flushReelViews());
-
+    // Reading a reel never counts a view; the app sends POST { action: "view" } when it plays.
     return NextResponse.json(
       {
         ...reel,
@@ -82,7 +79,7 @@ export async function POST(
   try {
     const body = await req.json().catch(() => ({}));
 
-    // Feed views from the app (the reel detail GET above counts its own view).
+    // Views from the app (feed or a reel opened directly); GET never counts one.
     // Batched in memory like GET; no database write per view.
     if (body?.action === "view") {
       recordReelView(id);

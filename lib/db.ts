@@ -254,7 +254,7 @@ async function initDb(): Promise<DbApi> {
 
 // Bump this whenever `statements` below changes. On a cold start we read one
 // row instead of re-running ~40 DDL statements against Turso.
-const SCHEMA_VERSION = 22;
+const SCHEMA_VERSION = 23;
 
 async function createSchema(db: DbApi): Promise<void> {
   await db.run(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
@@ -666,6 +666,14 @@ async function createSchema(db: DbApi): Promise<void> {
       (user_id, milestone_id, referral_count, coins, status, qualified_referral_count, created_at)
       SELECT user_id, 'referrals-200', 200, 0, 'historical', referral_count, CAST(strftime('%s','now') AS INTEGER) * 1000
       FROM users WHERE referral_count >= 200`,
+    // v23: one counted view per viewer per item per window (see countViewOnce). viewer_key is a hash.
+    `CREATE TABLE IF NOT EXISTS view_dedupe (
+      viewer_key TEXT NOT NULL,
+      item TEXT NOT NULL,
+      last_counted_at INTEGER NOT NULL,
+      PRIMARY KEY (viewer_key, item)
+    ) WITHOUT ROWID`,
+    `CREATE INDEX IF NOT EXISTS idx_view_dedupe_time ON view_dedupe (last_counted_at)`,
   ];
 
   for (const sql of statements) {
@@ -6316,6 +6324,40 @@ export async function getModeratorUploadStats(options: {
 // DRAMA & EPISODE VIEWS / LIKES
 // ==========================================
 
+/**
+ * Claims a counted view for this viewer and item ("d:<dramaId>", "e:<dramaId>:<ep>").
+ * True when no view was counted for them within `windowMs`; the claim is one atomic
+ * upsert, so concurrent requests from the same viewer count at most once.
+ */
+export async function claimViewSlot(viewerKey: string, item: string, windowMs: number): Promise<boolean> {
+  const db = await getDb();
+  const now = Date.now();
+  const result = await db.run(
+    `INSERT INTO view_dedupe (viewer_key, item, last_counted_at) VALUES (?, ?, ?)
+     ON CONFLICT (viewer_key, item) DO UPDATE SET last_counted_at = excluded.last_counted_at
+     WHERE view_dedupe.last_counted_at <= ?`,
+    [viewerKey, item, now, now - windowMs]
+  );
+  return result.changes > 0;
+}
+
+/** Deletes view de-duplication rows older than `olderThanMs` (run by the daily cron). */
+export async function purgeOldViewDedupe(olderThanMs: number): Promise<number> {
+  const db = await getDb();
+  const result = await db.run("DELETE FROM view_dedupe WHERE last_counted_at < ?", [Date.now() - olderThanMs]);
+  return result.changes;
+}
+
+/** Current view count of a published episode, or null when it doesn't exist. */
+export async function getEpisodeViewCount(dramaId: number, ep: number): Promise<number | null> {
+  const db = await getDb();
+  const row = (await db.get(
+    "SELECT view_count FROM episodes WHERE drama_id = ? AND ep = ? AND is_published = 1",
+    [dramaId, ep]
+  )) as { view_count: number | null } | undefined;
+  return row ? Number(row.view_count ?? 0) : null;
+}
+
 /** Atomically increments a published drama's play_count and returns the persisted value. */
 export async function incrementDramaViews(dramaId: number): Promise<number | null> {
   const db = await getDb();
@@ -6398,33 +6440,6 @@ export async function incrementEpisodeViews(dramaId: number, ep: number): Promis
     [dramaId, ep]
   )) as { view_count: number } | undefined;
   return row ? Number(row.view_count) : null;
-}
-
-/** Increments every published episode, or every published fallback reel, for an episode-list view. */
-export async function incrementDramaEpisodeViews(dramaId: number): Promise<void> {
-  const db = await getDb();
-  await db.tx(async (tx) => {
-    const hasPublishedEpisodes = await tx.get(
-      "SELECT 1 FROM episodes WHERE drama_id = ? AND is_published = 1 LIMIT 1",
-      [dramaId]
-    );
-    if (hasPublishedEpisodes) {
-      await tx.run(
-        `UPDATE episodes SET view_count = COALESCE(view_count, 0) + 1
-         WHERE drama_id = ? AND is_published = 1
-           AND EXISTS (SELECT 1 FROM dramas d WHERE d.drama_id = episodes.drama_id AND d.is_published = 1)`,
-        [dramaId]
-      );
-      return;
-    }
-
-    await tx.run(
-      `UPDATE reels SET view_count = COALESCE(view_count, 0) + 1
-       WHERE drama_id = ? AND is_published = 1
-         AND EXISTS (SELECT 1 FROM dramas d WHERE d.drama_id = reels.drama_id AND d.is_published = 1)`,
-      [dramaId]
-    );
-  });
 }
 
 export async function incrementEpisodeLikes(dramaId: number, ep: number): Promise<number | null> {

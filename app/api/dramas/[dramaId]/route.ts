@@ -3,11 +3,11 @@ import {
   decrementDramaLikes,
   getDrama,
   hasUserLikedDrama,
-  incrementDramaViews,
   incrementDramaLikes,
   setUserDramaLike,
 } from "@/lib/db";
 import { signDramaDetail } from "@/lib/dramaMedia";
+import { recordDramaView } from "@/lib/dramaViews";
 import { authError, optionalUser } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
@@ -25,10 +25,8 @@ export async function GET(
   if (who === "expired") return authError(401, "TOKEN_EXPIRED", "Access token expired; refresh it");
   const userId = who?.userId;
 
+  // Reading a drama never counts a view; the app sends POST /api/dramas/:id/view for that.
   try {
-    const incremented = await incrementDramaViews(id);
-    if (incremented === null) return Response.json({ error: "Drama not found" }, { status: 404 });
-
     const [drama, liked] = await Promise.all([
       getDrama(id),
       userId ? hasUserLikedDrama(userId, id) : Promise.resolve(undefined),
@@ -52,7 +50,8 @@ export async function GET(
 /**
  * POST /api/dramas/:dramaId { action: "view" | "like" | "unlike" }
  *
- * - view: increments and returns the persisted `playCount`.
+ * - view (legacy; prefer POST /api/dramas/:id/view): counted at most once per
+ *   viewer per 30 minutes, returns `{ counted, playCount }`.
  * - like / unlike: with Bearer token, deduplicated per user (`liked`, `likeCount`);
  *   without token (legacy), increments/decrements `likeCount` directly.
  */
@@ -70,9 +69,9 @@ export async function POST(
     const body = await request.json().catch(() => ({}));
 
     if (body?.action === "view") {
-      const playCount = await incrementDramaViews(id);
-      if (playCount === null) return NextResponse.json({ error: "Drama not found" }, { status: 404 });
-      return NextResponse.json({ success: true, message: "View recorded", playCount });
+      const result = await recordDramaView(request, id);
+      if (!result) return NextResponse.json({ error: "Drama not found" }, { status: 404 });
+      return NextResponse.json({ success: true, message: result.counted ? "View recorded" : "View already counted", ...result });
     }
 
     if (body?.action !== "like" && body?.action !== "unlike") {

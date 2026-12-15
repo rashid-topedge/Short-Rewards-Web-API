@@ -2,16 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   decrementEpisodeLikes,
   decrementReelLikes,
-  getDrama,
   getReel,
-  incrementEpisodeViews,
   incrementEpisodeLikes,
-  incrementReelViews,
   incrementReelLikes,
   resolveFallbackReelId,
   setUserEpisodeLike,
   setUserReelLike,
 } from "@/lib/db";
+import { recordEpisodeView } from "@/lib/dramaViews";
 import { authError, optionalUser } from "@/lib/userAuth";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +17,8 @@ export const dynamic = "force-dynamic";
 /**
  * POST /api/dramas/:dramaId/episodes/:ep { action: "view" | "like" | "unlike" }
  *
- * - view: increments and returns the persisted episode `viewCount` (or underlying reel count).
+ * - view: counted at most once per viewer per episode per 30 minutes; returns
+ *   `{ counted, viewCount }` (the episode's count, or the underlying reel's).
  * - like / unlike: with Bearer token, deduplicated per user (`liked`, `likeCount`);
  *   without token (legacy), increments/decrements `likeCount` directly.
  */
@@ -38,17 +37,9 @@ export async function POST(
     const body = await request.json().catch(() => ({}));
 
     if (body?.action === "view") {
-      const drama = await getDrama(id);
-      if (!drama) return NextResponse.json({ error: "Drama not found" }, { status: 404 });
-      const fallbackReelId = await resolveFallbackReelId(id, epNum);
-      if (fallbackReelId !== null) {
-        const viewCount = await incrementReelViews(fallbackReelId);
-        if (viewCount === null) return NextResponse.json({ error: "Episode not found" }, { status: 404 });
-        return NextResponse.json({ success: true, message: "View recorded", viewCount });
-      }
-      const viewCount = await incrementEpisodeViews(id, epNum);
-      if (viewCount === null) return NextResponse.json({ error: "Episode not found" }, { status: 404 });
-      return NextResponse.json({ success: true, message: "View recorded", viewCount });
+      const result = await recordEpisodeView(request, id, epNum);
+      if (!result) return NextResponse.json({ error: "Episode not found" }, { status: 404 });
+      return NextResponse.json({ success: true, message: result.counted ? "View recorded" : "View already counted", ...result });
     }
 
     if (body?.action !== "like" && body?.action !== "unlike") {

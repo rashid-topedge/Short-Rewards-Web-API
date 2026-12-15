@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
-import { logActivity, purgeDueAccountDeletions } from "@/lib/db";
+import { logActivity, purgeDueAccountDeletions, purgeOldViewDedupe } from "@/lib/db";
 
 export const maxDuration = 60;
 
@@ -8,6 +8,7 @@ export const maxDuration = 60;
  * GET /api/cron/purge-accounts — deletes accounts whose 7-day waiting period
  * is over. Run daily by Vercel Cron (vercel.json); Vercel sends
  * `Authorization: Bearer <CRON_SECRET>`. Refused when CRON_SECRET isn't set.
+ * Also clears view de-duplication rows older than a day.
  */
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET || "";
@@ -17,6 +18,12 @@ export async function GET(req: NextRequest) {
     given.length === secret.length &&
     timingSafeEqual(Buffer.from(given), Buffer.from(secret));
   if (!ok) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  // Housekeeping; a failure here shouldn't stop account deletions.
+  const viewRowsDeleted = await purgeOldViewDedupe(24 * 60 * 60 * 1000).catch((err) => {
+    console.error("View de-duplication cleanup failed:", err);
+    return 0;
+  });
 
   try {
     const result = await purgeDueAccountDeletions();
@@ -31,7 +38,7 @@ export async function GET(req: NextRequest) {
         }
       ).catch((err) => console.error("Activity log failed:", err));
     }
-    return NextResponse.json({ deleted: result.deleted.length, waitingForPayout: result.waitingForPayout.length });
+    return NextResponse.json({ deleted: result.deleted.length, waitingForPayout: result.waitingForPayout.length, viewRowsDeleted });
   } catch (err) {
     console.error("Account purge failed:", err);
     return NextResponse.json({ error: "Purge failed" }, { status: 500 });
