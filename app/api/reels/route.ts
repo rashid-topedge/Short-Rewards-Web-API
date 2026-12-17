@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getRewardConfig, likedReelIds, listReelParts, listReels } from "@/lib/db";
+import { getRewardConfig, likedReelIds, listReelParts, listReels, searchReels } from "@/lib/db";
 import { getUrlSigner } from "@/lib/b2";
 import { reelCoinsForDuration } from "@/lib/rewardConfig";
 import { authError, optionalUser } from "@/lib/userAuth";
@@ -16,6 +16,11 @@ import { authError, optionalUser } from "@/lib/userAuth";
  *
  * GET /api/reels?partGroup=<item.part.group> → all parts of a video that was
  * split into several reels, in order (for "next part" / "all parts").
+ *
+ * GET /api/reels?q=<words>&community=1&cursor=&limit= → search: published reels
+ * whose title, description or community creator name contains every word,
+ * newest first (`community=1`: community uploads only). Signed in, reels the
+ * user hid and creators they blocked are left out. Same item shape as the feed.
  */
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -45,15 +50,26 @@ export async function GET(req: NextRequest) {
   if (who === "expired") return authError(401, "TOKEN_EXPIRED", "Access token expired; refresh it");
   const userId = who?.userId;
 
+  const q = (searchParams.get("q") || "").trim().slice(0, 100);
+  const communityOnly = searchParams.get("community") === "1";
+
   try {
     const [data, rewards] = await Promise.all([
-      listReels({
-        cursor,
-        limit: Number.isFinite(limit) ? limit : 10,
-        dramaId: dramaId !== undefined && !isNaN(dramaId) ? dramaId : undefined,
-        sort,
-        userId,
-      }),
+      q || communityOnly
+        ? searchReels({
+            query: q,
+            communityOnly,
+            cursor,
+            limit: Number.isFinite(limit) ? limit : 20,
+            userId: searchParams.get("personal") === "0" ? undefined : userId,
+          })
+        : listReels({
+            cursor,
+            limit: Number.isFinite(limit) ? limit : 10,
+            dramaId: dramaId !== undefined && !isNaN(dramaId) ? dramaId : undefined,
+            sort,
+            userId,
+          }),
       getRewardConfig(),
     ]);
     const [sign, liked] = await Promise.all([
@@ -61,7 +77,6 @@ export async function GET(req: NextRequest) {
       userId ? likedReelIds(userId, data.items.map((r) => r.reelId)) : Promise.resolve(null),
     ]);
     
-    console.log(`Using public URL for ${data.items[0].videoUrl} items:`, sign(data.items[0].videoUrl),);
     return NextResponse.json(
       {
         ...data,

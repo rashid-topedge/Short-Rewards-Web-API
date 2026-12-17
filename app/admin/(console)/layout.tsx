@@ -19,6 +19,7 @@ import {
   Gift,
   UserPlus,
   BarChart3,
+  Clapperboard,
 } from "lucide-react";
 
 export default async function AdminLayout({
@@ -38,6 +39,7 @@ export default async function AdminLayout({
         { label: "Overview", href: "/admin", icon: LayoutDashboard },
         { label: "Dramas & Series", href: "/admin/dramas", icon: Tv2 },
         { label: "Reels & Shorts", href: "/admin/reels", icon: Video },
+        { label: "Community Uploads", href: "/admin/community", icon: Clapperboard },
         { label: "Payouts & Redemptions", href: "/admin/payouts", icon: CreditCard },
         { label: "Users & Economy", href: "/admin/users", icon: Users },
         { label: "Transactions", href: "/admin/transactions", icon: Coins },

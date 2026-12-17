@@ -5,7 +5,7 @@ import Link from "next/link";
 const APP_NAME = "Rayz Clip";
 const DEVELOPER_NAME = "Online Math Learning";
 const CONTACT_EMAILS = ["yusraraaheel@gmail.com", "rashid7bilal@gmail.com"];
-const EFFECTIVE_DATE = "8 November 2026";
+const EFFECTIVE_DATE = "17 December 2026";
 // --------------------------------------------------------------------
 
 export const metadata: Metadata = {
@@ -83,7 +83,8 @@ export default function PrivacyPage() {
           <p><strong className="text-white">Payout information.</strong> When you request a payout we collect the payment method you choose (such as Easypaisa, JazzCash, bank transfer or Raast), the account holder&apos;s name, the account or mobile number, the bank name if needed, and the amount. When a payout is sent, we store the payment reference and a screenshot of the payment receipt so you can see it in the app.</p>
           <p><strong className="text-white">Device and technical information.</strong> Our servers receive your IP address and basic request information (such as app version and time) when the app talks to them. We use IP addresses briefly to prevent abuse, such as many accounts being created from one network.</p>
           <p><strong className="text-white">Information collected by Google services in the app.</strong> The app uses Google Firebase (Authentication, Analytics and Crashlytics) and Google AdMob. These may collect device identifiers (such as the advertising ID and a Firebase installation ID), device model, operating system, app usage events, crash reports and approximate location derived from your IP address. See sections 3 and 4.</p>
-          <p>We do not collect your contacts, photos, files, precise location, or microphone or camera data.</p>
+          <p><strong className="text-white">Videos you upload.</strong> If you turn on creator uploads (Google-linked accounts, 18 or older), we store the videos you choose to upload, a preview image, the title and description you give them, the creator name you pick, the date you confirmed you are 18 or older and accepted our <Link href="/community-guidelines" className="text-violet-300 underline underline-offset-4 hover:text-violet-200">Community Guidelines</Link>, and our review decisions. Approved videos are shown to other users with your creator name. When you report a video or block a creator, we store that report or block.</p>
+          <p>We do not collect your contacts, precise location, or microphone or camera data. We only receive videos you pick yourself to upload; the app does not access the rest of your photos or files.</p>
         </Section>
 
         <Section id="use" title="2. How we use it">
@@ -123,6 +124,7 @@ export default function PrivacyPage() {
         <Section id="keep" title="5. How long we keep it">
           <ul className="list-disc space-y-1.5 pl-5">
             <li>Account, coin, reward and referral information: for as long as you have an account.</li>
+            <li>Uploaded videos: until you delete them or your account, or until we remove them for breaking our Community Guidelines. Rejected videos are deleted, except where the law requires us to keep material for reporting to the authorities.</li>
             <li>IP addresses used for abuse prevention: about 2 days in our database. Our hosting provider&apos;s server logs may keep them for a short time.</li>
             <li>Completed payouts: the amount, date and receipt are kept for our financial records, with your name and account number removed once your account is deleted.</li>
             <li>Analytics, crash and ad data held by Google: according to Google&apos;s own retention periods.</li>

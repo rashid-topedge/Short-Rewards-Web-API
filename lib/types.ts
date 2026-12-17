@@ -78,6 +78,8 @@ export type ReelItem = {
   updatedAt: number;
   /** Set when this reel is one part of a longer video (e.g. part 2 of 3). */
   part?: { group: string; number: number; count: number };
+  /** Community uploads only: who made it (shown as "Community upload" in the app). */
+  creator?: { name: string; community: true; key: string };
 };
 
 /** Fields a moderator may change on a reel (also the shape of pending changes). */

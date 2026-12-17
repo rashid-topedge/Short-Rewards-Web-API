@@ -32,15 +32,15 @@ import {
 import { readWatchToken } from "@/lib/watchToken";
 
 // Thin facade over the async libSQL client.
-type InValue = null | string | number | boolean | Uint8Array;
+export type InValue = null | string | number | boolean | Uint8Array;
 
-interface QueryApi {
+export interface QueryApi {
   all(sql: string, args?: (InValue)[]): Promise<unknown[]>;
   get(sql: string, args?: (InValue)[]): Promise<unknown>;
   run(sql: string, args?: (InValue)[]): Promise<{ changes: number; lastInsertRowid: number | bigint }>;
 }
 
-interface DbApi extends QueryApi {
+export interface DbApi extends QueryApi {
   /**
    * Runs `fn` inside a single write transaction (BEGIN IMMEDIATE).
    * Every read and write made through the `tx` argument is atomic and
@@ -123,6 +123,9 @@ interface ReelRow {
   part_group?: string | null;
   part_number?: number | null;
   part_count?: number | null;
+  /** Community uploads only: the creator's display name (see lib/userUploads.ts). */
+  community_creator_name?: string | null;
+  community_uploader_id?: string | null;
   // admin-only columns (present when selected with REEL_ADMIN_COLUMNS)
   created_by_id?: string | null;
   created_by_name?: string | null;
@@ -186,7 +189,7 @@ interface RedemptionRow {
 let dbPromise: Promise<DbApi> | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
 
-function getDb(): Promise<DbApi> {
+export function getDb(): Promise<DbApi> {
   if (!dbPromise) {
     dbPromise = initDb().catch((err) => {
       dbPromise = null; // allow a retry on the next request
@@ -254,7 +257,7 @@ async function initDb(): Promise<DbApi> {
 
 // Bump this whenever `statements` below changes. On a cold start we read one
 // row instead of re-running ~40 DDL statements against Turso.
-const SCHEMA_VERSION = 23;
+const SCHEMA_VERSION = 24;
 
 async function createSchema(db: DbApi): Promise<void> {
   await db.run(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
@@ -674,6 +677,72 @@ async function createSchema(db: DbApi): Promise<void> {
       PRIMARY KEY (viewer_key, item)
     ) WITHOUT ROWID`,
     `CREATE INDEX IF NOT EXISTS idx_view_dedupe_time ON view_dedupe (last_counted_at)`,
+    // v24: community video uploads (see lib/userUploads.ts). Creators opt in; admins review every upload.
+    `CREATE TABLE IF NOT EXISTS creator_profiles (
+      user_id TEXT PRIMARY KEY,
+      display_name TEXT NOT NULL,
+      opted_in INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'banned')),
+      suspended_until INTEGER,
+      strikes INTEGER NOT NULL DEFAULT 0,
+      age_confirmed_at INTEGER NOT NULL,
+      guidelines_version TEXT NOT NULL,
+      guidelines_accepted_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) WITHOUT ROWID`,
+    `CREATE TABLE IF NOT EXISTS user_uploads (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT,
+      status TEXT NOT NULL CHECK (status IN ('uploading', 'pending_review', 'approved', 'rejected', 'removed', 'withdrawn')),
+      video_file TEXT NOT NULL,
+      thumb_file TEXT,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      duration_seconds INTEGER NOT NULL DEFAULT 0,
+      mime_type TEXT NOT NULL,
+      reel_id INTEGER,
+      reason TEXT,
+      note TEXT,
+      reviewed_by TEXT,
+      reviewed_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) WITHOUT ROWID`,
+    `CREATE INDEX IF NOT EXISTS idx_user_uploads_status ON user_uploads (status, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_user_uploads_user ON user_uploads (user_id, created_at)`,
+    `CREATE TABLE IF NOT EXISTS content_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reporter_id TEXT NOT NULL,
+      reel_id INTEGER NOT NULL,
+      uploader_user_id TEXT,
+      reason TEXT NOT NULL,
+      note TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'dismissed', 'actioned')),
+      handled_by TEXT,
+      handled_at INTEGER,
+      created_at INTEGER NOT NULL,
+      UNIQUE (reporter_id, reel_id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_content_reports_status ON content_reports (status, reel_id)`,
+    `CREATE TABLE IF NOT EXISTS user_blocks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      blocker_id TEXT NOT NULL,
+      blocked_user_id TEXT NOT NULL,
+      blocked_name TEXT,
+      created_at INTEGER NOT NULL,
+      UNIQUE (blocker_id, blocked_user_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS user_hidden_reels (
+      user_id TEXT NOT NULL,
+      reel_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, reel_id)
+    ) WITHOUT ROWID`,
+    `ALTER TABLE reels ADD COLUMN uploader_user_id TEXT`,
+    `ALTER TABLE reels ADD COLUMN user_upload_id TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_reels_uploader ON reels (uploader_user_id)`,
   ];
 
   for (const sql of statements) {
@@ -859,6 +928,16 @@ function mapReelItem(row: ReelRow): ReelItem {
     updatedAt: row.updated_at,
     ...(row.part_group
       ? { part: { group: row.part_group, number: row.part_number ?? 1, count: row.part_count ?? 1 } }
+      : {}),
+    ...(row.community_uploader_id
+      ? {
+          creator: {
+            name: row.community_creator_name || "Creator",
+            community: true as const,
+            // Stable per creator, never the user id: lets the app drop a blocked creator's videos at once.
+            key: crypto.createHash("sha256").update(`creator:${row.community_uploader_id}`).digest("base64url").slice(0, 16),
+          },
+        }
       : {}),
   };
 }
@@ -1234,7 +1313,17 @@ const REEL_COLUMNS = `
     r.reel_id, r.title, r.synopsis, r.video_url, r.thumbnail_url, r.duration_seconds,
     r.drama_id, d.title as drama_title, r.episode_number, r.tags_json, r.view_count,
     r.like_count, r.is_published, r.created_at, r.updated_at,
-    r.part_group, r.part_number, r.part_count`;
+    r.part_group, r.part_number, r.part_count,
+    CASE WHEN r.uploader_user_id IS NOT NULL THEN r.created_by_name END AS community_creator_name,
+    r.uploader_user_id AS community_uploader_id`;
+
+/**
+ * Signed-in feeds leave out reels the user hid and every reel from creators
+ * they blocked. Two `?` placeholders, both the viewer's user id.
+ */
+const NOT_HIDDEN_FOR_USER = `(r.uploader_user_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM user_blocks b WHERE b.blocker_id = ? AND b.blocked_user_id = r.uploader_user_id))
+    AND NOT EXISTS (SELECT 1 FROM user_hidden_reels h WHERE h.user_id = ? AND h.reel_id = r.reel_id)`;
 
 /** REEL_COLUMNS plus ownership/review fields; admin console only (never the public API). */
 const REEL_ADMIN_COLUMNS = `${REEL_COLUMNS},
@@ -1398,8 +1487,8 @@ async function listReelsForUser(options: {
 
   /** Reels the user already earned coins for, newest reel first. */
   const seenPage = async (beforeReelId: number | null, take: number) => {
-    const where = ["x.user_id = ?", "r.is_published = 1"];
-    const params: InValue[] = [userId];
+    const where = ["x.user_id = ?", "r.is_published = 1", NOT_HIDDEN_FOR_USER];
+    const params: InValue[] = [userId, userId, userId];
     if (dramaId) {
       where.push("r.drama_id = ?");
       params.push(dramaId);
@@ -1420,8 +1509,8 @@ async function listReelsForUser(options: {
     )) as ReelRow[];
   };
 
-  const baseWhere = ["r.is_published = 1"];
-  const baseParams: InValue[] = [];
+  const baseWhere = ["r.is_published = 1", NOT_HIDDEN_FOR_USER];
+  const baseParams: InValue[] = [userId, userId];
   if (dramaId) {
     baseWhere.push("r.drama_id = ?");
     baseParams.push(dramaId);
@@ -1527,6 +1616,65 @@ async function listReelsForUser(options: {
   };
 }
 
+/**
+ * Reel search: published reels whose title, description or (community uploads)
+ * creator name contains [query], newest first; cursor = last reel_id.
+ * [communityOnly] keeps only community uploads. Signed in: leaves out reels
+ * the user hid and creators they blocked, and marks `rewardClaimed`.
+ */
+export async function searchReels(options: {
+  query: string;
+  communityOnly?: boolean;
+  cursor?: string | number;
+  limit?: number;
+  userId?: string;
+}): Promise<{ limit: number; nextCursor: string | null; items: (ReelItem & { rewardClaimed?: boolean })[] }> {
+  const db = await getDb();
+  const limit = Math.max(1, Math.min(options.limit ?? 20, 50));
+  const words = options.query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length > 0)
+    .slice(0, 5);
+  const where: string[] = ["r.is_published = 1"];
+  const params: InValue[] = [];
+  for (const word of words) {
+    // Each word must appear somewhere (LIKE wildcards in the input are escaped).
+    const like = `%${word.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    where.push(
+      `(LOWER(r.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(r.synopsis, '')) LIKE ? ESCAPE '\\'
+        OR (r.uploader_user_id IS NOT NULL AND LOWER(COALESCE(r.created_by_name, '')) LIKE ? ESCAPE '\\'))`
+    );
+    params.push(like, like, like);
+  }
+  if (options.communityOnly) where.push("r.uploader_user_id IS NOT NULL");
+  if (options.userId) {
+    where.push(NOT_HIDDEN_FOR_USER);
+    params.push(options.userId, options.userId);
+  }
+  const before = options.cursor !== undefined ? Number(options.cursor) : NaN;
+  if (Number.isFinite(before)) {
+    where.push("r.reel_id < ?");
+    params.push(before);
+  }
+  const rows = (await db.all(
+    `SELECT ${REEL_COLUMNS} FROM reels r LEFT JOIN dramas d ON r.drama_id = d.drama_id
+     WHERE ${where.join(" AND ")}
+     ORDER BY r.reel_id DESC
+     LIMIT ?`,
+    [...params, limit + 1]
+  )) as ReelRow[];
+  const page = rows.slice(0, limit);
+  const items = page.map(mapReelItem);
+  const claimed = options.userId ? await claimedReelIds(options.userId, items.map((r) => r.reelId)) : null;
+  return {
+    limit,
+    nextCursor: rows.length > limit && page.length ? String(page[page.length - 1].reel_id) : null,
+    items: claimed ? items.map((r) => ({ ...r, rewardClaimed: claimed.has(r.reelId) })) : items,
+  };
+}
+
 /** All published parts of a video that was split into several reels, in order. */
 export async function listReelParts(group: string): Promise<ReelItem[]> {
   const db = await getDb();
@@ -1544,7 +1692,9 @@ export async function getReel(reelId: number, includeUnpublished = false): Promi
     SELECT r.reel_id, r.title, r.synopsis, r.video_url, r.thumbnail_url, r.duration_seconds,
            r.drama_id, d.title as drama_title, r.episode_number, r.tags_json, r.view_count,
            r.like_count, r.is_published, r.created_at, r.updated_at,
-           r.part_group, r.part_number, r.part_count
+           r.part_group, r.part_number, r.part_count,
+           CASE WHEN r.uploader_user_id IS NOT NULL THEN r.created_by_name END AS community_creator_name,
+           r.uploader_user_id AS community_uploader_id
     FROM reels r
     LEFT JOIN dramas d ON r.drama_id = d.drama_id
     WHERE r.reel_id = ?
@@ -3932,8 +4082,44 @@ async function purgeUserData(userId: string): Promise<void> {
     await tx.run("DELETE FROM user_episode_likes WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM user_daily_reward_counts WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM referrals WHERE referee_user_id = ?", [userId]);
+    await deleteCommunityData(tx, userId);
     await tx.run("DELETE FROM users WHERE user_id = ?", [userId]);
   });
+}
+
+/**
+ * Account deletion: the user's community uploads (published reels and every
+ * stored file), creator profile, blocks, hidden reels and the reports they
+ * made. Reports about them are kept with the reel id only. Files go to the
+ * Backblaze delete queue.
+ */
+async function deleteCommunityData(tx: QueryApi, userId: string): Promise<void> {
+  const reels = (await tx.all("SELECT video_url, thumbnail_url FROM reels WHERE uploader_user_id = ?", [userId])) as {
+    video_url: string | null;
+    thumbnail_url: string | null;
+  }[];
+  if (reels.length) {
+    await tx.run("DELETE FROM reels WHERE uploader_user_id = ?", [userId]);
+    await enqueueFileDeletes(tx, "reels", reels.flatMap((r) => [r.video_url, r.thumbnail_url]));
+  }
+  const files = (await tx.all("SELECT video_file, thumb_file FROM user_uploads WHERE user_id = ?", [userId])) as {
+    video_file: string;
+    thumb_file: string | null;
+  }[];
+  const now = Date.now();
+  for (const name of files.flatMap((f) => [f.video_file, f.thumb_file]).filter((n): n is string => Boolean(n))) {
+    await tx.run(
+      `INSERT INTO b2_delete_queue (folder_type, file_name, enqueued_at, next_attempt_at)
+       VALUES ('reels', ?, ?, ?) ON CONFLICT DO NOTHING`,
+      [name, now, now]
+    );
+  }
+  await tx.run("DELETE FROM user_uploads WHERE user_id = ?", [userId]);
+  await tx.run("DELETE FROM creator_profiles WHERE user_id = ?", [userId]);
+  await tx.run("DELETE FROM user_blocks WHERE blocker_id = ? OR blocked_user_id = ?", [userId, userId]);
+  await tx.run("DELETE FROM user_hidden_reels WHERE user_id = ?", [userId]);
+  await tx.run("DELETE FROM content_reports WHERE reporter_id = ?", [userId]);
+  await tx.run("UPDATE content_reports SET uploader_user_id = NULL WHERE uploader_user_id = ?", [userId]);
 }
 
 /**
@@ -3978,6 +4164,7 @@ export async function deleteUserAdmin(userId: string): Promise<boolean> {
     await tx.run("DELETE FROM user_drama_likes WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM user_episode_likes WHERE user_id = ?", [userId]);
     await tx.run("DELETE FROM user_daily_reward_counts WHERE user_id = ?", [userId]);
+    await deleteCommunityData(tx, userId);
     await tx.run("DELETE FROM users WHERE user_id = ?", [userId]);
   });
   return true;
