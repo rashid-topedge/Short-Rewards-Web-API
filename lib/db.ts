@@ -29,6 +29,11 @@ import {
   type ReferralMilestone,
   type RewardConfig,
 } from "@/lib/rewardConfig";
+import {
+  DEFAULT_CREATOR_REWARD_CONFIG,
+  parseCreatorRewardConfig,
+  type CreatorRewardConfig,
+} from "@/lib/creatorRewardConfig";
 import { readWatchToken } from "@/lib/watchToken";
 
 // Thin facade over the async libSQL client.
@@ -257,7 +262,7 @@ async function initDb(): Promise<DbApi> {
 
 // Bump this whenever `statements` below changes. On a cold start we read one
 // row instead of re-running ~40 DDL statements against Turso.
-const SCHEMA_VERSION = 24;
+const SCHEMA_VERSION = 25;
 
 async function createSchema(db: DbApi): Promise<void> {
   await db.run(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
@@ -743,6 +748,14 @@ async function createSchema(db: DbApi): Promise<void> {
     `ALTER TABLE reels ADD COLUMN uploader_user_id TEXT`,
     `ALTER TABLE reels ADD COLUMN user_upload_id TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_reels_uploader ON reels (uploader_user_id)`,
+    // v25: creator rewards, paid once when a community upload is published (see payCreatorUploadReward).
+    `ALTER TABLE user_uploads ADD COLUMN reward_coins INTEGER`,
+    `ALTER TABLE user_uploads ADD COLUMN reward_seconds INTEGER`,
+    `ALTER TABLE user_uploads ADD COLUMN reward_day TEXT`,
+    `ALTER TABLE user_uploads ADD COLUMN rewarded_at INTEGER`,
+    `ALTER TABLE user_uploads ADD COLUMN reward_note TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_user_uploads_rewarded ON user_uploads (rewarded_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_user_uploads_reward_day ON user_uploads (user_id, reward_day)`,
   ];
 
   for (const sql of statements) {
@@ -1085,6 +1098,151 @@ async function loadRewardConfig(): Promise<RewardConfig> {
     ...DEFAULT_REWARD_CONFIG,
     ad: { ...DEFAULT_REWARD_CONFIG.ad, maxPerDay: s.maxAdRewardsPerDay, cooldownSeconds: s.adRewardCooldownSeconds },
     reel: { ...DEFAULT_REWARD_CONFIG.reel, maxPerDay: s.maxReelRewardsPerDay },
+  };
+}
+
+// ------------------------------------------------------------------
+// Creator rewards and upload limits (admin → Creator Rewards). Own JSON
+// document, so saving the user reward settings never touches it.
+
+const CREATOR_REWARD_CONFIG_KEY = "creator_reward_config";
+let creatorRewardConfigCache: { value: CreatorRewardConfig; expiresAt: number } | null = null;
+
+export async function getCreatorRewardConfig(): Promise<CreatorRewardConfig> {
+  if (creatorRewardConfigCache && creatorRewardConfigCache.expiresAt > Date.now()) return creatorRewardConfigCache.value;
+  let value = DEFAULT_CREATOR_REWARD_CONFIG;
+  const stored = await getAdminConfig(CREATOR_REWARD_CONFIG_KEY);
+  if (stored) {
+    try {
+      const parsed = parseCreatorRewardConfig(JSON.parse(stored));
+      if (parsed.ok) value = parsed.config;
+      else console.error("Stored creator reward config is invalid; using defaults:", parsed.errors);
+    } catch (err) {
+      console.error("Stored creator reward config is unreadable; using defaults:", err);
+    }
+  }
+  creatorRewardConfigCache = { value, expiresAt: Date.now() + SETTINGS_TTL_MS };
+  return value;
+}
+
+/** Saves a validated config; returns the previous one (for the activity log). */
+export async function saveCreatorRewardConfig(config: CreatorRewardConfig): Promise<CreatorRewardConfig> {
+  creatorRewardConfigCache = null;
+  const previous = await getCreatorRewardConfig().catch(() => DEFAULT_CREATOR_REWARD_CONFIG);
+  await setAdminConfig(CREATOR_REWARD_CONFIG_KEY, JSON.stringify(config));
+  creatorRewardConfigCache = { value: config, expiresAt: Date.now() + SETTINGS_TTL_MS };
+  return previous;
+}
+
+/**
+ * Pays a creator for a published upload, once (a second call returns null).
+ * `coins` is the tier amount; the per-creator daily limit (0 = none) can lower
+ * it, down to 0. The payment is recorded on the upload either way.
+ */
+export async function payCreatorUploadReward(input: {
+  uploadId: string;
+  userId: string;
+  title: string;
+  seconds: number;
+  coins: number;
+  maxCoinsPerDay: number;
+  lengthVerified: boolean;
+}): Promise<{ coins: number; note: string | null } | null> {
+  const db = await getDb();
+  const now = Date.now();
+  const today = getTodayIso();
+  return db.tx(async (tx) => {
+    let pay = Math.max(0, input.coins);
+    const notes: string[] = [];
+    if (pay > 0 && input.maxCoinsPerDay > 0) {
+      const sum = (await tx.get(
+        "SELECT COALESCE(SUM(reward_coins), 0) AS n FROM user_uploads WHERE user_id = ? AND reward_day = ?",
+        [input.userId, today]
+      )) as { n: number };
+      const left = Math.max(0, input.maxCoinsPerDay - Number(sum.n));
+      if (left < pay) {
+        pay = left;
+        notes.push("daily limit reached");
+      }
+    }
+    if (!input.lengthVerified) notes.push("length from the app (file not measured)");
+    const note = notes.length ? notes.join("; ") : null;
+
+    const marked = await tx.run(
+      `UPDATE user_uploads SET reward_coins = ?, reward_seconds = ?, reward_day = ?, rewarded_at = ?, reward_note = ?
+       WHERE id = ? AND user_id = ? AND rewarded_at IS NULL`,
+      [pay, input.seconds, today, now, note, input.uploadId, input.userId]
+    );
+    if (marked.changes !== 1) return null;
+    if (pay > 0) {
+      await creditCoins(
+        tx,
+        input.userId,
+        pay,
+        "CREATOR_UPLOAD",
+        `Creator reward: your video "${input.title}" was published (${input.seconds}s)`,
+        now
+      );
+    }
+    return { coins: pay, note };
+  });
+}
+
+export type CreatorRewardPayment = {
+  uploadId: string;
+  userId: string;
+  creatorName: string | null;
+  title: string;
+  seconds: number;
+  coins: number;
+  note: string | null;
+  reelId: number | null;
+  paidAt: number;
+};
+
+/** Admin → Creator Rewards: recent payments and totals (today / this month, app timezone). */
+export async function listCreatorRewardPayments(limit = 50): Promise<{
+  items: CreatorRewardPayment[];
+  today: { coins: number; videos: number };
+  month: { coins: number; videos: number };
+}> {
+  const db = await getDb();
+  const today = getTodayIso();
+  const [rows, totals] = await db.batch(
+    [
+      {
+        sql: `SELECT u.id, u.user_id, p.display_name, u.title, u.reward_seconds, u.reward_coins, u.reward_note, u.reel_id, u.rewarded_at
+              FROM user_uploads u LEFT JOIN creator_profiles p ON p.user_id = u.user_id
+              WHERE u.rewarded_at IS NOT NULL ORDER BY u.rewarded_at DESC LIMIT ?`,
+        args: [Math.min(Math.max(1, limit), 200)],
+      },
+      {
+        sql: `SELECT
+                COALESCE(SUM(CASE WHEN reward_day = ? THEN reward_coins END), 0) AS today_coins,
+                COALESCE(SUM(CASE WHEN reward_day = ? THEN 1 END), 0) AS today_videos,
+                COALESCE(SUM(reward_coins), 0) AS month_coins,
+                COUNT(*) AS month_videos
+              FROM user_uploads WHERE reward_day >= ? AND reward_day <= ?`,
+        args: [today, today, `${today.slice(0, 7)}-01`, today],
+      },
+    ],
+    "read"
+  );
+  const t = totals[0] as { today_coins: number; today_videos: number; month_coins: number; month_videos: number };
+  return {
+    items: (rows as Record<string, unknown>[]).map((r) => ({
+      uploadId: String(r.id),
+      userId: String(r.user_id),
+      creatorName: (r.display_name as string | null) ?? null,
+      title: String(r.title),
+      seconds: Number(r.reward_seconds ?? 0),
+      coins: Number(r.reward_coins ?? 0),
+      note: (r.reward_note as string | null) ?? null,
+      reelId: r.reel_id === null || r.reel_id === undefined ? null : Number(r.reel_id),
+      paidAt: Number(r.rewarded_at),
+    })),
+    today: { coins: Number(t.today_coins), videos: Number(t.today_videos) },
+    month: { coins: Number(t.month_coins), videos: Number(t.month_videos) },
   };
 }
 
@@ -2070,6 +2228,7 @@ function mapProfileTransactions(txRows: unknown[]): CoinTransaction[] {
         const validTypes: CoinTransaction["type"][] = [
           "REFERRAL_REFERRER",
           "REFERRAL_REFEREE",
+          "CREATOR_UPLOAD",
           "DAILY_CHECKIN",
           "EPISODE_WATCHED",
           "REWARD_AD",

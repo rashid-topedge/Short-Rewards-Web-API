@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import { getOrCreateUser, getReel, linkGoogleAccount, listReels } from "@/lib/db";
+import {
+  getOrCreateUser,
+  getReel,
+  linkGoogleAccount,
+  listCreatorRewardPayments,
+  listReels,
+  payCreatorUploadReward,
+  saveCreatorRewardConfig,
+} from "@/lib/db";
+import { DEFAULT_CREATOR_REWARD_CONFIG, type CreatorRewardConfig } from "@/lib/creatorRewardConfig";
 import {
   GUIDELINES_VERSION,
   STRIKES_TO_SUSPEND,
@@ -225,5 +234,108 @@ describe("reel search", () => {
     const viewer = await newUser();
     await blockCreatorOfReel(viewer, reelId);
     expect((await searchReels({ query: unique, userId: viewer })).items.map((r) => r.reelId)).not.toContain(reelId);
+  });
+
+  describe("creator rewards", () => {
+    const rewards = (patch: Partial<CreatorRewardConfig> = {}): CreatorRewardConfig => ({
+      ...DEFAULT_CREATOR_REWARD_CONFIG,
+      enabled: true,
+      tiers: [
+        { upToSeconds: 30, coins: 10 },
+        { upToSeconds: 60, coins: 20 },
+        { upToSeconds: 120, coins: 40 },
+      ],
+      longerThanLastTier: 50,
+      ...patch,
+    });
+
+    /** Upload → received → approved with this measured length; returns the approval result. */
+    async function approveWith(userId: string, appSeconds: number, measuredSeconds: number | null) {
+      const started = await startUpload(userId, { ...video, durationSeconds: appSeconds });
+      if (!started.ok) throw new Error(started.code);
+      await markUploadReceived(userId, started.upload.id, 1_000_000, false);
+      const approved = await approveUpload(started.upload.id, "tester", {
+        videoUrl: `https://cdn.example.com/${started.videoFile}`,
+        thumbnailUrl: null,
+        measuredSeconds,
+      });
+      if (!approved.ok) throw new Error(approved.code);
+      return { ...approved, uploadId: started.upload.id };
+    }
+
+    it("pays nothing while creator rewards are off (the default)", async () => {
+      await saveCreatorRewardConfig(DEFAULT_CREATOR_REWARD_CONFIG);
+      const user = await newUser();
+      await optIn(user);
+      const before = (await getOrCreateUser(user)).coins;
+      const approved = await approveWith(user, 60, 60);
+      expect(approved.reward).toEqual({ paid: false, reason: "REWARDS_OFF" });
+      expect((await getOrCreateUser(user)).coins).toBe(before);
+      expect((await listMyUploads(user))[0].rewardCoins).toBeNull();
+    });
+
+    it("pays once by the measured length and gives the reel that length", async () => {
+      await saveCreatorRewardConfig(rewards());
+      const user = await newUser();
+      await optIn(user, "Paid Creator");
+      const before = (await getOrCreateUser(user)).coins;
+
+      // The app claims 30s (10 coins); the file is really 61s (40 coins).
+      const approved = await approveWith(user, 30, 61);
+      expect(approved.reward).toEqual({ paid: true, coins: 40, seconds: 61, lengthVerified: true, note: null });
+      expect((await getOrCreateUser(user)).coins).toBe(before + 40);
+      expect((await getReel(approved.reelId))?.durationSeconds).toBe(61);
+      expect((await listMyUploads(user))[0]).toMatchObject({ status: "approved", rewardCoins: 40 });
+
+      // A second payment for the same upload is refused.
+      expect(
+        await payCreatorUploadReward({ uploadId: approved.uploadId, userId: user, title: "x", seconds: 61, coins: 40, maxCoinsPerDay: 0, lengthVerified: true })
+      ).toBeNull();
+      expect((await getOrCreateUser(user)).coins).toBe(before + 40);
+
+      const payments = await listCreatorRewardPayments(200);
+      expect(payments.items.find((p) => p.uploadId === approved.uploadId)).toMatchObject({ creatorName: "Paid Creator", coins: 40, seconds: 61 });
+      expect(payments.today.coins).toBeGreaterThanOrEqual(40);
+      await saveCreatorRewardConfig(DEFAULT_CREATOR_REWARD_CONFIG);
+    });
+
+    it("uses the app's length when the file can't be measured, and pays longer videos the last amount", async () => {
+      await saveCreatorRewardConfig(rewards());
+      const user = await newUser();
+      await optIn(user);
+      const unmeasured = await approveWith(user, 25, null);
+      expect(unmeasured.reward).toMatchObject({ paid: true, coins: 10, seconds: 25, lengthVerified: false });
+      expect((unmeasured.reward as { note: string }).note).toMatch(/length from the app/);
+      const long = await approveWith(user, 150, 150);
+      expect(long.reward).toMatchObject({ paid: true, coins: 50 });
+      await saveCreatorRewardConfig(DEFAULT_CREATOR_REWARD_CONFIG);
+    });
+
+    it("caps coins per creator per day", async () => {
+      await saveCreatorRewardConfig(rewards({ maxCoinsPerCreatorPerDay: 50 }));
+      const user = await newUser();
+      await optIn(user);
+      const before = (await getOrCreateUser(user)).coins;
+      expect((await approveWith(user, 60, 60)).reward).toMatchObject({ paid: true, coins: 20 });
+      expect((await approveWith(user, 60, 60)).reward).toMatchObject({ paid: true, coins: 20 });
+      const third = await approveWith(user, 60, 60);
+      expect(third.reward).toMatchObject({ paid: true, coins: 10 });
+      expect((third.reward as { note: string }).note).toMatch(/daily limit/);
+      expect((await getOrCreateUser(user)).coins).toBe(before + 50);
+      await saveCreatorRewardConfig(DEFAULT_CREATOR_REWARD_CONFIG);
+    });
+
+    it("applies the upload limits set by the admin", async () => {
+      await saveCreatorRewardConfig(rewards({ uploads: { perDay: 1, maxPending: 5, maxSeconds: 45, maxMegabytes: 10 } }));
+      const user = await newUser();
+      await optIn(user);
+      expect((await getCreatorState(user)).limits).toMatchObject({ perDay: 1, maxSeconds: 45, maxBytes: 10 * 1024 * 1024 });
+      expect((await getCreatorState(user)).rewards).toMatchObject({ enabled: true, longerThanLastTier: 50 });
+      expect(await startUpload(user, { ...video, durationSeconds: 46 })).toEqual({ ok: false, code: "INVALID_DURATION" });
+      expect(await startUpload(user, { ...video, sizeBytes: 11 * 1024 * 1024 })).toEqual({ ok: false, code: "FILE_TOO_LARGE" });
+      expect((await startUpload(user, video)).ok).toBe(true);
+      expect(await startUpload(user, video)).toEqual({ ok: false, code: "DAILY_LIMIT" });
+      await saveCreatorRewardConfig(DEFAULT_CREATOR_REWARD_CONFIG);
+    });
   });
 });

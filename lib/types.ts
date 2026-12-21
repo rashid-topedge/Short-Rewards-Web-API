@@ -172,7 +172,8 @@ export type CoinTransaction = {
     | "SPEND"
     | "ADMIN_ADJUSTMENT"
     | "REFERRAL_REFERRER"
-    | "REFERRAL_REFEREE";
+    | "REFERRAL_REFEREE"
+    | "CREATOR_UPLOAD";
   amount: number;
   description: string;
   createdAt: number;

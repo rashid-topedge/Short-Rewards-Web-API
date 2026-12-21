@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/userAuth";
-import { UPLOAD_LIMITS, abandonUpload, getOwnUpload, markUploadReceived } from "@/lib/userUploads";
+import { UPLOAD_LIMITS, abandonUpload, currentUploadLimits, getOwnUpload, markUploadReceived } from "@/lib/userUploads";
 import { deleteStoredFiles, storedSize } from "@/lib/userUploadStorage";
 import { uploadError } from "@/lib/userUploadHttp";
 
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
     const size = await storedSize(upload.videoFile);
     if (size === null) return uploadError("FILE_NOT_RECEIVED");
-    if (size > UPLOAD_LIMITS.maxBytes) {
+    if (size > (await currentUploadLimits()).maxBytes) {
       // The declared size lied: drop it.
       await deleteStoredFiles(await abandonUpload(auth.userId, id));
       return uploadError("FILE_TOO_LARGE");

@@ -338,6 +338,25 @@ POST /api/dramas/{dramaId} { action: "view" }   (legacy, same as /view) → { su
 - Drama IDs of new dramas never reuse old ones, so episode rewards
   (`POST /api/user/reward/episode {dramaId, ep}`) keep working as before.
 
+## Creator rewards (community uploads)
+
+```
+GET /api/user/creator     Authorization: Bearer <accessToken>
+→ 200 { …, limits: { perDay, maxPending, maxSeconds, maxBytes, minSeconds, … },
+        rewards: { enabled, tiers: [{ upToSeconds, coins }], longerThanLastTier, maxCoinsPerDay } }
+GET /api/user/uploads     → each upload also has rewardCoins (number, or null when not paid)
+```
+- When `rewards.enabled`, an upload pays the creator once when it's approved and published:
+  the first tier its length fits in, else `longerThanLastTier`. Show e.g. "1-minute video =
+  {coins} coins once published" on the upload screen. `maxCoinsPerDay` (0 = none) caps a day.
+- The server measures the length from the uploaded file (MP4), so the amount can differ from
+  what the app expected; `rewardCoins` on the upload is what was actually paid.
+- `limits` are set by the admin and can change: read them from this response (don't hard-code
+  3 per day / 180 s / 200 MB). Errors are unchanged (`DAILY_LIMIT`, `TOO_MANY_PENDING`,
+  `INVALID_DURATION`, `FILE_TOO_LARGE`).
+- Coin history shows the payment with type **`CREATOR_UPLOAD`**: make sure the app accepts this
+  new type before creator rewards are switched on.
+
 ## Payouts (redeem) and receipts
 
 ```

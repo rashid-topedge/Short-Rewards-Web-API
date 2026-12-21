@@ -4,12 +4,23 @@ import { requireAdminSession } from "@/lib/adminCommunity";
 import { logActivity } from "@/lib/db";
 import { actorOf } from "@/lib/reelPermissions";
 import { REASON_LABELS, approveUpload, getUploadAdmin, isRejectionReason, rejectUpload } from "@/lib/userUploads";
-import { deleteStoredFiles, storedUrl } from "@/lib/userUploadStorage";
+import { deleteStoredFiles, previewUrls, storedUrl } from "@/lib/userUploadStorage";
+import { getMp4DurationFromUrl } from "@/lib/mp4Duration";
+import { getVideoDurationFromUrl } from "@/lib/video";
+
+/** The video's real length from the stored file, or null when it can't be read (the app's value is used then). */
+async function measureSeconds(videoFile: string): Promise<number | null> {
+  const signed = (await previewUrls([videoFile]).catch(() => new Map<string, string>())).get(videoFile);
+  if (!signed) return null;
+  // MP4/MOV: read the header with range requests. Anything else (WebM): ffprobe, where installed (not on Vercel).
+  return (await getMp4DurationFromUrl(signed)) ?? (await getVideoDurationFromUrl(signed));
+}
 
 /**
  * POST /api/admin/user-uploads/:id  { action: "approve" }
  *                                   { action: "reject", reason, note? }
- * Admin only. Approve publishes the video as a reel; reject tells the creator
+ * Admin only. Approve publishes the video as a reel and, when creator rewards
+ * are on, pays the creator by the video's measured length; reject tells the creator
  * why (reason + optional note) and may add a strike. Child safety bans the
  * creator and keeps the file (restricted) for the reporting procedure.
  */
@@ -26,11 +37,12 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     if (!upload) return NextResponse.json({ error: "Upload not found" }, { status: 404 });
 
     if (body.action === "approve") {
-      const [videoUrl, thumbnailUrl] = await Promise.all([
+      const [videoUrl, thumbnailUrl, measuredSeconds] = await Promise.all([
         storedUrl(upload.videoFile),
         upload.thumbFile ? storedUrl(upload.thumbFile) : Promise.resolve(null),
+        measureSeconds(upload.videoFile),
       ]);
-      const result = await approveUpload(id, session.displayName, { videoUrl, thumbnailUrl });
+      const result = await approveUpload(id, session.displayName, { videoUrl, thumbnailUrl, measuredSeconds });
       if (!result.ok) {
         const message =
           result.code === "NOT_PENDING"
@@ -44,10 +56,12 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
         action: "community_upload.approved",
         entityType: "reel",
         entityId: result.reelId,
-        summary: `Approved community video "${upload.title}" by ${upload.creator.displayName ?? upload.userId}`,
-        details: { uploadId: id, userId: upload.userId },
+        summary:
+          `Approved community video "${upload.title}" by ${upload.creator.displayName ?? upload.userId}` +
+          (result.reward.paid ? ` (+${result.reward.coins} coins for ${result.reward.seconds}s)` : ""),
+        details: { uploadId: id, userId: upload.userId, reward: result.reward },
       });
-      return NextResponse.json({ ok: true, reelId: result.reelId });
+      return NextResponse.json({ ok: true, reelId: result.reelId, reward: result.reward });
     }
 
     if (body.action === "reject") {

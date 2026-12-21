@@ -20,6 +20,7 @@ import {
   UserPlus,
   BarChart3,
   Clapperboard,
+  BadgeDollarSign,
 } from "lucide-react";
 
 export default async function AdminLayout({
@@ -44,6 +45,7 @@ export default async function AdminLayout({
         { label: "Users & Economy", href: "/admin/users", icon: Users },
         { label: "Transactions", href: "/admin/transactions", icon: Coins },
         { label: "Rewards", href: "/admin/rewards", icon: Gift },
+        { label: "Creator Rewards", href: "/admin/creator-rewards", icon: BadgeDollarSign },
         { label: "Referrals", href: "/admin/referrals", icon: UserPlus },
         { label: "Storage & B2 Keys", href: "/admin/settings", icon: CloudCog },
         { label: "Team", href: "/admin/team", icon: UserCog },
@@ -57,6 +59,7 @@ export default async function AdminLayout({
         { label: "Reels & Shorts", href: "/admin/reels", icon: Video },
         { label: "Payouts & Redemptions", href: "/admin/payouts", icon: CreditCard },
         { label: "Rewards", href: "/admin/rewards", icon: Gift },
+        { label: "Creator Rewards", href: "/admin/creator-rewards", icon: BadgeDollarSign },
         { label: "Team", href: "/admin/team", icon: UserCog },
         { label: "Upload Stats", href: "/admin/upload-stats", icon: BarChart3 },
       ]

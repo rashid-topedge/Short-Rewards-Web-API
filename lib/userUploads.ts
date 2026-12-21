@@ -2,12 +2,15 @@ import crypto from "node:crypto";
 import {
   createReelAdmin,
   getAdminConfig,
+  getCreatorRewardConfig,
   getDb,
   isGoogleLinked,
+  payCreatorUploadReward,
   setAdminConfig,
   type InValue,
   type QueryApi,
 } from "@/lib/db";
+import { creatorCoinsForDuration, publicCreatorRewards } from "@/lib/creatorRewardConfig";
 
 /**
  * Community video uploads.
@@ -16,7 +19,11 @@ import {
  *   18 or older (self-confirmed), with the current Community Guidelines accepted.
  *   Opting out hides the upload button; their published videos stay.
  * - Every upload is private until an admin approves it. Approval publishes it
- *   as a reel (reels.uploader_user_id = the creator). No coins for uploads.
+ *   as a reel (reels.uploader_user_id = the creator) and, when creator rewards
+ *   are on (Admin → Creator Rewards), pays the creator once by the video's
+ *   length. Coins aren't taken back if the video is removed later.
+ * - Uploads per day, uploads waiting, longest video and largest file are set on
+ *   Admin → Creator Rewards (see currentUploadLimits).
  * - Viewers can report a community video and block its creator or hide the video.
  * - The whole feature is off until an admin turns it on (admin_config
  *   `user_uploads_enabled`).
@@ -28,6 +35,7 @@ import {
  */
 
 export const GUIDELINES_VERSION = "2026-12-1";
+/** Built-in limits; the four set on Admin → Creator Rewards override these (see currentUploadLimits). */
 export const UPLOAD_LIMITS = {
   maxBytes: 200 * 1024 * 1024,
   minSeconds: 3,
@@ -85,6 +93,20 @@ export const REASON_LABELS: Record<string, string> = {
   other: "Other",
 };
 
+export type UploadLimits = { -readonly [K in keyof typeof UPLOAD_LIMITS]: number };
+
+/** The limits in force: built-in ones plus those the admin set. */
+export async function currentUploadLimits(): Promise<UploadLimits> {
+  const { uploads } = await getCreatorRewardConfig();
+  return {
+    ...UPLOAD_LIMITS,
+    perDay: uploads.perDay,
+    maxPending: uploads.maxPending,
+    maxSeconds: uploads.maxSeconds,
+    maxBytes: uploads.maxMegabytes * 1024 * 1024,
+  };
+}
+
 const FEATURE_KEY = "user_uploads_enabled";
 
 export async function uploadsFeatureEnabled(): Promise<boolean> {
@@ -114,7 +136,9 @@ export type CreatorState = {
   guidelinesAccepted: boolean;
   /** True when this user may start an upload right now (ignoring daily limits). */
   canUpload: boolean;
-  limits: typeof UPLOAD_LIMITS;
+  limits: UploadLimits;
+  /** Coins paid when an upload is published, by length (`enabled` false = none). */
+  rewards: ReturnType<typeof publicCreatorRewards>;
 };
 
 type ProfileRow = {
@@ -147,10 +171,12 @@ async function profileOf(q: QueryApi, userId: string): Promise<ProfileRow | null
 
 export async function getCreatorState(userId: string): Promise<CreatorState> {
   const db = await getDb();
-  const [featureEnabled, googleLinked, profile] = await Promise.all([
+  const [featureEnabled, googleLinked, profile, limits, rewardConfig] = await Promise.all([
     uploadsFeatureEnabled(),
     isGoogleLinked(userId),
     profileOf(db, userId),
+    currentUploadLimits(),
+    getCreatorRewardConfig(),
   ]);
   const optedIn = Boolean(profile?.opted_in);
   const status: CreatorStatus = profile ? profile.status : "none";
@@ -165,7 +191,8 @@ export async function getCreatorState(userId: string): Promise<CreatorState> {
     guidelinesVersion: GUIDELINES_VERSION,
     guidelinesAccepted,
     canUpload: featureEnabled && googleLinked && optedIn && status === "active" && guidelinesAccepted,
-    limits: UPLOAD_LIMITS,
+    limits,
+    rewards: publicCreatorRewards(rewardConfig),
   };
 }
 
@@ -245,6 +272,8 @@ type UploadRow = {
   reviewed_at: number | null;
   created_at: number;
   updated_at: number;
+  reward_coins: number | null;
+  rewarded_at: number | null;
 };
 
 export type MyUpload = {
@@ -262,6 +291,8 @@ export type MyUpload = {
   note: string | null;
   createdAt: number;
   reviewedAt: number | null;
+  /** Coins paid when it was published (null = not paid: not published yet, or rewards were off). */
+  rewardCoins: number | null;
 };
 
 function toMyUpload(r: UploadRow): MyUpload {
@@ -278,6 +309,7 @@ function toMyUpload(r: UploadRow): MyUpload {
     note: r.note,
     createdAt: r.created_at,
     reviewedAt: r.reviewed_at,
+    rewardCoins: r.rewarded_at ? Number(r.reward_coins ?? 0) : null,
   };
 }
 
@@ -312,6 +344,7 @@ export async function startUpload(
   if (!state.optedIn) return { ok: false, code: "NOT_OPTED_IN" };
   if (!state.guidelinesAccepted) return { ok: false, code: "GUIDELINES_OUTDATED" };
 
+  const limits = await currentUploadLimits();
   const title = typeof input.title === "string" ? input.title.trim().replace(/\s+/g, " ") : "";
   if (title.length < 2 || title.length > UPLOAD_LIMITS.titleMax) return { ok: false, code: "INVALID_TITLE" };
   const description = typeof input.description === "string" ? input.description.trim() : "";
@@ -320,11 +353,11 @@ export async function startUpload(
   const ext = VIDEO_TYPES[mimeType];
   if (!ext) return { ok: false, code: "UNSUPPORTED_TYPE" };
   const sizeBytes = Number(input.sizeBytes);
-  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > UPLOAD_LIMITS.maxBytes) {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > limits.maxBytes) {
     return { ok: false, code: "FILE_TOO_LARGE" };
   }
   const durationSeconds = Math.round(Number(input.durationSeconds));
-  if (!Number.isFinite(durationSeconds) || durationSeconds < UPLOAD_LIMITS.minSeconds || durationSeconds > UPLOAD_LIMITS.maxSeconds) {
+  if (!Number.isFinite(durationSeconds) || durationSeconds < limits.minSeconds || durationSeconds > limits.maxSeconds) {
     return { ok: false, code: "INVALID_DURATION" };
   }
 
@@ -343,8 +376,8 @@ export async function startUpload(
        FROM user_uploads WHERE user_id = ?`,
       [now - 86_400_000, userId]
     )) as { today: number | null; pending: number | null } | undefined;
-    if (Number(counts?.today ?? 0) >= UPLOAD_LIMITS.perDay) return "DAILY_LIMIT" as const;
-    if (Number(counts?.pending ?? 0) >= UPLOAD_LIMITS.maxPending) return "TOO_MANY_PENDING" as const;
+    if (Number(counts?.today ?? 0) >= limits.perDay) return "DAILY_LIMIT" as const;
+    if (Number(counts?.pending ?? 0) >= limits.maxPending) return "TOO_MANY_PENDING" as const;
     await tx.run(
       `INSERT INTO user_uploads
          (id, user_id, title, description, status, video_file, thumb_file, size_bytes, duration_seconds, mime_type, created_at, updated_at)
@@ -384,7 +417,7 @@ export async function markUploadReceived(
   const row = await getUploadRow(id, db);
   if (!row || row.user_id !== userId) return { ok: false, code: "NOT_FOUND" };
   if (row.status !== "uploading") return { ok: false, code: "NOT_UPLOADING" };
-  if (actualSize > UPLOAD_LIMITS.maxBytes) return { ok: false, code: "FILE_TOO_LARGE" };
+  if (actualSize > (await currentUploadLimits()).maxBytes) return { ok: false, code: "FILE_TOO_LARGE" };
   await db.run(
     `UPDATE user_uploads SET status = 'pending_review', size_bytes = ?, thumb_file = ?, updated_at = ?
      WHERE id = ? AND status = 'uploading'`,
@@ -633,15 +666,25 @@ export async function getUploadAdmin(id: string): Promise<AdminUpload | null> {
   return row ? toAdminUpload(row) : null;
 }
 
+export type CreatorRewardResult =
+  | { paid: true; coins: number; seconds: number; lengthVerified: boolean; note: string | null }
+  | { paid: false; reason: "REWARDS_OFF" | "ALREADY_PAID" | "ERROR" };
+
 /**
- * Approve: publishes the upload as a reel. [videoUrl] / [thumbnailUrl] are the
- * stored (unsigned) public URLs of its files, worked out by the route.
+ * Approve: publishes the upload as a reel, then pays the creator (when creator
+ * rewards are on). [videoUrl] / [thumbnailUrl] are the stored (unsigned) public
+ * URLs of its files, worked out by the route. [measuredSeconds] is the length
+ * read from the stored file (null when it couldn't be read: the app's value is
+ * used). The reel gets the same length, so viewers' reel rewards use it too.
  */
 export async function approveUpload(
   id: string,
   reviewer: string,
-  urls: { videoUrl: string; thumbnailUrl: string | null }
-): Promise<{ ok: true; reelId: number } | { ok: false; code: "NOT_FOUND" | "NOT_PENDING" | "CREATOR_NOT_ACTIVE" }> {
+  urls: { videoUrl: string; thumbnailUrl: string | null; measuredSeconds?: number | null }
+): Promise<
+  | { ok: true; reelId: number; reward: CreatorRewardResult }
+  | { ok: false; code: "NOT_FOUND" | "NOT_PENDING" | "CREATOR_NOT_ACTIVE" }
+> {
   const db = await getDb();
   const row = await getUploadRow(id, db);
   if (!row) return { ok: false, code: "NOT_FOUND" };
@@ -655,13 +698,16 @@ export async function approveUpload(
     [reviewer, Date.now(), Date.now(), id]
   );
   if (claimed.changes === 0) return { ok: false, code: "NOT_PENDING" };
+  const lengthVerified = typeof urls.measuredSeconds === "number" && urls.measuredSeconds > 0;
+  const seconds = lengthVerified ? Math.round(urls.measuredSeconds!) : row.duration_seconds;
+  let reelId: number;
   try {
     const reel = await createReelAdmin({
       title: row.title,
       synopsis: row.description ?? undefined,
       videoUrl: urls.videoUrl,
       thumbnailUrl: urls.thumbnailUrl ?? undefined,
-      durationSeconds: row.duration_seconds,
+      durationSeconds: seconds,
       // Created unpublished, then tagged with its creator and published in one
       // statement, so it never shows in a feed without the creator (block/report).
       isPublished: false,
@@ -674,10 +720,33 @@ export async function approveUpload(
       [row.user_id, id, now, now, reel.reelId]
     );
     await db.run("UPDATE user_uploads SET reel_id = ? WHERE id = ?", [reel.reelId, id]);
-    return { ok: true, reelId: reel.reelId };
+    reelId = reel.reelId;
   } catch (err) {
     await db.run("UPDATE user_uploads SET status = 'pending_review', reviewed_by = NULL, reviewed_at = NULL WHERE id = ?", [id]);
     throw err;
+  }
+  // The video is live now; a payment problem must not take it down again.
+  return { ok: true, reelId, reward: await payForPublishedUpload(row, seconds, lengthVerified) };
+}
+
+async function payForPublishedUpload(row: UploadRow, seconds: number, lengthVerified: boolean): Promise<CreatorRewardResult> {
+  try {
+    const config = await getCreatorRewardConfig();
+    if (!config.enabled) return { paid: false, reason: "REWARDS_OFF" };
+    const paid = await payCreatorUploadReward({
+      uploadId: row.id,
+      userId: row.user_id,
+      title: row.title,
+      seconds,
+      coins: creatorCoinsForDuration(config, seconds),
+      maxCoinsPerDay: config.maxCoinsPerCreatorPerDay,
+      lengthVerified,
+    });
+    if (!paid) return { paid: false, reason: "ALREADY_PAID" };
+    return { paid: true, coins: paid.coins, seconds, lengthVerified, note: paid.note };
+  } catch (err) {
+    console.error(`Creator reward for upload ${row.id} failed:`, err);
+    return { paid: false, reason: "ERROR" };
   }
 }
 

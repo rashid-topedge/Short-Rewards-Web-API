@@ -241,7 +241,13 @@ export default function CommunityPage() {
       return;
     }
     setFormFor(null);
-    setMessage(action === "approve" ? `Published "${u.title}".` : `Rejected "${u.title}".`);
+    const reward = (data as { reward?: { paid: boolean; coins?: number; seconds?: number; reason?: string } }).reward;
+    const paidText = reward?.paid
+      ? ` The creator got ${reward.coins} coins (${reward.seconds}s).`
+      : reward?.reason === "ERROR"
+        ? " The creator reward couldn't be paid; check the server log."
+        : "";
+    setMessage(action === "approve" ? `Published "${u.title}".${paidText}` : `Rejected "${u.title}".`);
     void refresh();
   };
 

@@ -43,3 +43,24 @@ episode, 5 per reel) and the daily limits from Settings.
 - **Admin → Referrals** lists them (waiting / paid / rejected), shows top inviters, and lets
   you force-qualify a waiting referral or reject it before it qualifies. Top inviters show their
   milestone state and allow an admin to grant a historical milestone.
+
+## Creator rewards (Admin → Creator Rewards)
+Admin and lead moderators only (moderators can't open the page or its API).
+- App users who opt in as creators upload videos; an admin approves each one on **Community
+  Uploads**. When creator rewards are **on**, approval pays the creator **once**, by the video's
+  length, using the length table on this page (a video pays the first row its length fits in;
+  longer than the last row pays the "longer" amount). Ledger type `CREATOR_UPLOAD`.
+- **Length:** read from the stored file when it's an MP4/MOV (a few small range requests, works
+  on Vercel); otherwise (e.g. WebM) the length the app reported is used, and the payment is
+  marked "length from the app". The published reel gets the same length, so viewers' reel
+  rewards use it too.
+- **Coins per creator per day** (0 = no limit): over the limit the video is still published but
+  pays less or nothing (marked "daily limit reached").
+- **No clawback:** coins stay if the video is taken down later. Videos approved while creator
+  rewards are off are never paid later.
+- Starts **off**, with every amount at 0.
+- **Upload limits** on the same page: uploads per creator per day (default 3), waiting for review
+  at once (5), longest video (180 s), largest file (200 MB). They apply to new uploads within a
+  minute.
+- The page lists recent payments with totals for today and this month (app timezone). Every
+  change is recorded in the Activity log; approvals record the coins paid.
