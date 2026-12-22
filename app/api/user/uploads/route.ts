@@ -19,7 +19,10 @@ export async function GET(req: NextRequest) {
 
 /**
  * POST /api/user/uploads
- * { title, description?, mimeType: "video/mp4" | "video/webm", sizeBytes, durationSeconds, withThumbnail? }
+ * { title, description?, mimeType: "video/mp4" | "video/webm", sizeBytes, durationSeconds, withThumbnail?, thumbnailBytes? }
+ * `sizeBytes` and `thumbnailBytes` must be the files' exact sizes: they're signed
+ * into the upload links together with the type, so a PUT of anything else is
+ * refused by storage. A thumbnail is only offered when `thumbnailBytes` is sent.
  * → { upload, video: { url, method: "PUT", headers }, thumbnail?: { … }, expiresInSeconds }
  *
  * PUT the file's bytes to `video.url` (and a JPEG to `thumbnail.url`), then call
@@ -45,17 +48,20 @@ export async function POST(req: NextRequest) {
       sizeBytes: body.sizeBytes,
       durationSeconds: body.durationSeconds,
       withThumbnail: body.withThumbnail,
+      thumbnailBytes: body.thumbnailBytes,
     });
     if (!started.ok) return uploadError(started.code);
     try {
       const [videoUrl, thumbUrl] = await Promise.all([
-        presignedPut(started.videoFile),
-        started.thumbFile ? presignedPut(started.thumbFile) : Promise.resolve(null),
+        presignedPut(started.videoFile, { contentType: started.mimeType, sizeBytes: started.sizeBytes }),
+        started.thumbFile && started.thumbBytes
+          ? presignedPut(started.thumbFile, { contentType: "image/jpeg", sizeBytes: started.thumbBytes })
+          : Promise.resolve(null),
       ]);
       return NextResponse.json(
         {
           upload: started.upload,
-          video: { url: videoUrl, method: "PUT", headers: { "Content-Type": String(body.mimeType) } },
+          video: { url: videoUrl, method: "PUT", headers: { "Content-Type": started.mimeType } },
           ...(thumbUrl ? { thumbnail: { url: thumbUrl, method: "PUT", headers: { "Content-Type": "image/jpeg" } } } : {}),
           expiresInSeconds: PRESIGNED_URL_TTL_SECONDS,
         },

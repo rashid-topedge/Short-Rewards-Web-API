@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { anonymousLikeGuard } from "@/lib/requestGuard";
 import {
   decrementDramaLikes,
   getDrama,
@@ -92,6 +93,8 @@ export async function POST(
       });
     }
 
+    const refused = await anonymousLikeGuard(request);
+    if (refused) return refused;
     const likeCount = like ? await incrementDramaLikes(id) : await decrementDramaLikes(id);
     if (likeCount === null) return NextResponse.json({ error: "Drama not found" }, { status: 404 });
     return NextResponse.json({

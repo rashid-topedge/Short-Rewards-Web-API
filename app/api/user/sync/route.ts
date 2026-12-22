@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { claimUser, getOrCreateUser, getUserProfileLite, takeRateLimit } from "@/lib/db";
+import { claimUser, getOrCreateUser, getUserProfileLite } from "@/lib/db";
+import { signupLimit } from "@/lib/requestGuard";
 import {
   authError,
   generateUserId,
@@ -23,12 +24,6 @@ import {
  * - Without a token and without `requestToken` (old app builds): only works
  *   while USER_AUTH_ALLOW_LEGACY=true.
  */
-function clientIp(req: NextRequest): string | null {
-  const fwd = req.headers.get("x-forwarded-for");
-  const ip = (fwd ? fwd.split(",")[0] : req.headers.get("x-real-ip") || "").trim();
-  return ip ? ip.slice(0, 64) : null;
-}
-
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}));
@@ -38,20 +33,9 @@ export async function POST(req: NextRequest) {
       if (bodyUserId !== undefined && !isValidUserId(bodyUserId)) {
         return authError(400, "INVALID_USER_ID", "Invalid userId format");
       }
-      // New accounts get a signup bonus, so limit how many one IP can create.
-      // SIGNUP_LIMIT_PER_HOUR (default 30; 0 = off). Mobile networks share IPs, so keep it generous.
-      const limit = Number(process.env.SIGNUP_LIMIT_PER_HOUR ?? "30");
-      if (limit > 0) {
-        const ip = clientIp(req);
-        if (ip) {
-          const rl = await takeRateLimit(`signup:${ip}`, limit, 3_600_000);
-          if (!rl.allowed) {
-            const res = authError(429, "TOO_MANY_ACCOUNTS", "Too many new accounts from this network. Try again later.");
-            res.headers.set("Retry-After", String(rl.retryAfterSeconds));
-            return res;
-          }
-        }
-      }
+      // New accounts get a signup bonus, so limit how many one network can create.
+      const limited = await signupLimit(req);
+      if (limited) return limited;
       const userId = bodyUserId || generateUserId();
 
       const claimed = await claimUser(userId);

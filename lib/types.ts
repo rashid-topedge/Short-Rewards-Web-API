@@ -265,6 +265,8 @@ export type RedemptionRequest = {
   adminNotes?: string | null;
   createdAt: number;
   processedAt?: number | null;
+  /** Admin list only: how many other users have asked for payouts to this account number (fraud signal). */
+  otherUsersWithAccount?: number;
 };
 
 export type SystemSettings = {

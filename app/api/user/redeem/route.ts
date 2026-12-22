@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, limitRequest, textField } from "@/lib/requestGuard";
 import { createRedemptionRequest, getDeletionStatus, isGoogleLinked, listUserRedemptions } from "@/lib/db";
 import { authError, requireUser } from "@/lib/userAuth";
 import { getUrlSigner } from "@/lib/b2";
@@ -29,6 +30,8 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const auth = await requireUser(req, body?.userId);
     if (!auth.ok) return auth.response;
+    const limited = await limitRequest([{ key: `redeem:${auth.userId}`, max: 5, windowMs: HOUR }]);
+    if (limited) return limited;
 
     // No new payouts while the account is scheduled for deletion.
     if ((await getDeletionStatus(auth.userId))?.deletionDueAt) {
@@ -45,14 +48,20 @@ export async function POST(req: NextRequest) {
     }
 
     const coinsAmount = Number(body?.coinsAmount);
-    const paymentMethod = typeof body?.paymentMethod === "string" ? body.paymentMethod.trim() : null;
-    const accountTitle = typeof body?.accountTitle === "string" ? body.accountTitle.trim() : null;
-    const accountNumber = typeof body?.accountNumber === "string" ? body.accountNumber.trim() : null;
-    const bankName = typeof body?.bankName === "string" ? body.bankName.trim() : undefined;
+    const paymentMethod = textField(body?.paymentMethod, 40);
+    const accountTitle = textField(body?.accountTitle, 80);
+    // Wallet numbers and IBANs: letters, digits, spaces and dashes only.
+    const rawNumber = textField(body?.accountNumber, 40);
+    const accountNumber = rawNumber && /^[A-Za-z0-9 -]{4,40}$/.test(rawNumber) ? rawNumber : null;
+    // Optional; null = sent but invalid.
+    const bankName = body?.bankName == null || body?.bankName === "" ? undefined : textField(body.bankName, 80);
 
-    if (!coinsAmount || !paymentMethod || !accountTitle || !accountNumber) {
+    if (!coinsAmount || !paymentMethod || !accountTitle || !accountNumber || bankName === null) {
       return NextResponse.json(
-        { error: "coinsAmount, paymentMethod, accountTitle, and accountNumber are required" },
+        {
+          error:
+            "coinsAmount, paymentMethod, accountTitle and a valid accountNumber are required (title up to 80 characters, number up to 40 letters/digits)",
+        },
         { status: 400 }
       );
     }

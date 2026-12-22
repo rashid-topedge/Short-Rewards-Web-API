@@ -32,6 +32,12 @@ export type PresignOptions = {
   expiresSeconds: number;
   /** Extra query parameters to sign (e.g. partNumber, uploadId). */
   query?: Record<string, string>;
+  /**
+   * Request headers to sign besides host (e.g. content-type, content-length):
+   * the upload must then send exactly these values, so a link can't be used
+   * for a different file type or a bigger file.
+   */
+  headers?: Record<string, string>;
   /** For tests: fixed signing time. */
   now?: Date;
 };
@@ -50,15 +56,21 @@ export function presignS3Url(o: PresignOptions): string {
     "X-Amz-Credential": `${o.accessKeyId}/${scope}`,
     "X-Amz-Date": amzDate,
     "X-Amz-Expires": String(o.expiresSeconds),
-    "X-Amz-SignedHeaders": "host",
+    "X-Amz-SignedHeaders": "",
   };
+  const headers: Record<string, string> = { host };
+  for (const [k, v] of Object.entries(o.headers ?? {})) headers[k.toLowerCase()] = String(v).trim();
+  const headerNames = Object.keys(headers).sort();
+  const signedHeaders = headerNames.join(";");
+  params["X-Amz-SignedHeaders"] = signedHeaders;
   const canonicalQuery = Object.keys(params)
     .sort()
     .map((k) => `${s3Encode(k)}=${s3Encode(params[k])}`)
     .join("&");
   const canonicalPath = s3Encode(o.path, true);
 
-  const canonicalRequest = [o.method, canonicalPath, canonicalQuery, `host:${host}\n`, "host", "UNSIGNED-PAYLOAD"].join("\n");
+  const canonicalHeaders = headerNames.map((k) => `${k}:${headers[k]}\n`).join("");
+  const canonicalRequest = [o.method, canonicalPath, canonicalQuery, canonicalHeaders, signedHeaders, "UNSIGNED-PAYLOAD"].join("\n");
   const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonicalRequest)].join("\n");
 
   const kDate = hmac(`AWS4${o.secretAccessKey}`, dateStamp);

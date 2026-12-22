@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, limitRequest } from "@/lib/requestGuard";
 import { checkReferralQualification, getOrCreateUser, linkGoogleAccount } from "@/lib/db";
 import { GoogleTokenError, isGoogleSignInConfigured, verifyGoogleIdToken } from "@/lib/googleAuth";
 import { authError, requireUser } from "@/lib/userAuth";
@@ -25,6 +26,8 @@ export async function POST(req: NextRequest) {
     // attach their Google account to someone else's coins.
     const auth = await requireUser(req);
     if (!auth.ok) return auth.response;
+    const limited = await limitRequest([{ key: `link-google:${auth.userId}`, max: 10, windowMs: HOUR }]);
+    if (limited) return limited;
     if (!auth.viaToken) return authError(401, "AUTH_REQUIRED", "Sign in before linking a Google account");
 
     const body = await req.json().catch(() => ({}));

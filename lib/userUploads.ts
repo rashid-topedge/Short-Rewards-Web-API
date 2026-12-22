@@ -274,6 +274,7 @@ type UploadRow = {
   updated_at: number;
   reward_coins: number | null;
   rewarded_at: number | null;
+  thumb_size_bytes: number | null;
 };
 
 export type MyUpload = {
@@ -331,9 +332,18 @@ export type StartUploadError =
  */
 export async function startUpload(
   userId: string,
-  input: { title: unknown; description: unknown; mimeType: unknown; sizeBytes: unknown; durationSeconds: unknown; withThumbnail: unknown }
+  input: {
+    title: unknown;
+    description: unknown;
+    mimeType: unknown;
+    sizeBytes: unknown;
+    durationSeconds: unknown;
+    withThumbnail: unknown;
+    /** The JPEG's exact size; required for a thumbnail (it's signed into the upload link). */
+    thumbnailBytes?: unknown;
+  }
 ): Promise<
-  | { ok: true; upload: MyUpload; videoFile: string; thumbFile: string | null }
+  | { ok: true; upload: MyUpload; videoFile: string; thumbFile: string | null; mimeType: string; sizeBytes: number; thumbBytes: number | null }
   | { ok: false; code: StartUploadError }
 > {
   const state = await getCreatorState(userId);
@@ -353,9 +363,14 @@ export async function startUpload(
   const ext = VIDEO_TYPES[mimeType];
   if (!ext) return { ok: false, code: "UNSUPPORTED_TYPE" };
   const sizeBytes = Number(input.sizeBytes);
-  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > limits.maxBytes) {
+  if (!Number.isInteger(sizeBytes) || sizeBytes <= 0 || sizeBytes > limits.maxBytes) {
     return { ok: false, code: "FILE_TOO_LARGE" };
   }
+  const thumbBytesRaw = Number(input.thumbnailBytes);
+  const thumbBytes =
+    input.withThumbnail === true && Number.isInteger(thumbBytesRaw) && thumbBytesRaw > 0 && thumbBytesRaw <= UPLOAD_LIMITS.maxThumbnailBytes
+      ? thumbBytesRaw
+      : null;
   const durationSeconds = Math.round(Number(input.durationSeconds));
   if (!Number.isFinite(durationSeconds) || durationSeconds < limits.minSeconds || durationSeconds > limits.maxSeconds) {
     return { ok: false, code: "INVALID_DURATION" };
@@ -366,7 +381,7 @@ export async function startUpload(
   const id = crypto.randomUUID();
   const base = `community/${userId}/${id}`;
   const videoFile = `${base}.${ext}`;
-  const thumbFile = input.withThumbnail === true ? `${base}.jpg` : null;
+  const thumbFile = thumbBytes !== null ? `${base}.jpg` : null;
 
   const result = await db.tx(async (tx) => {
     const counts = (await tx.get(
@@ -380,15 +395,15 @@ export async function startUpload(
     if (Number(counts?.pending ?? 0) >= limits.maxPending) return "TOO_MANY_PENDING" as const;
     await tx.run(
       `INSERT INTO user_uploads
-         (id, user_id, title, description, status, video_file, thumb_file, size_bytes, duration_seconds, mime_type, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'uploading', ?, ?, ?, ?, ?, ?, ?)`,
-      [id, userId, title, description || null, videoFile, thumbFile, sizeBytes, durationSeconds, mimeType, now, now]
+         (id, user_id, title, description, status, video_file, thumb_file, thumb_size_bytes, size_bytes, duration_seconds, mime_type, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'uploading', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, userId, title, description || null, videoFile, thumbFile, thumbBytes, sizeBytes, durationSeconds, mimeType, now, now]
     );
     return null;
   });
   if (result) return { ok: false, code: result };
   const row = await getUploadRow(id);
-  return { ok: true, upload: toMyUpload(row!), videoFile, thumbFile };
+  return { ok: true, upload: toMyUpload(row!), videoFile, thumbFile, mimeType, sizeBytes, thumbBytes };
 }
 
 async function getUploadRow(id: string, q?: QueryApi): Promise<UploadRow | null> {
@@ -427,6 +442,51 @@ export async function markUploadReceived(
 }
 
 /** Marks an upload whose file never arrived (or failed checks) as withdrawn; returns its files for deletion. */
+/**
+ * How long an upload may stay unfinished ("uploading") before it's withdrawn:
+ * the phone may be offline that long and still finish (it asks for fresh
+ * upload links with [renewUpload]). Cleared by the daily cron and when an
+ * admin opens the review queue.
+ */
+export const STALE_UPLOAD_MS = 3 * 86_400_000;
+
+/**
+ * The phone's upload links expired (it was offline): files to sign again, or
+ * why not. Only the owner, only while the upload is unfinished and not stale.
+ */
+export async function renewUpload(
+  userId: string,
+  id: string
+): Promise<
+  | {
+      ok: true;
+      upload: MyUpload;
+      videoFile: string;
+      thumbFile: string | null;
+      mimeType: string;
+      sizeBytes: number;
+      thumbBytes: number | null;
+    }
+  | { ok: false; code: "NOT_FOUND" | "NOT_UPLOADING" | "UPLOAD_EXPIRED" }
+> {
+  const row = await getUploadRow(id);
+  if (!row || row.user_id !== userId) return { ok: false, code: "NOT_FOUND" };
+  if (row.status === "withdrawn") return { ok: false, code: "UPLOAD_EXPIRED" };
+  if (row.status !== "uploading") return { ok: false, code: "NOT_UPLOADING" };
+  if (row.created_at < Date.now() - STALE_UPLOAD_MS) return { ok: false, code: "UPLOAD_EXPIRED" };
+  // Uploads started before thumbnail sizes were recorded get no new thumbnail link.
+  const thumbBytes = row.thumb_size_bytes ? Number(row.thumb_size_bytes) : null;
+  return {
+    ok: true,
+    upload: toMyUpload(row),
+    videoFile: row.video_file,
+    thumbFile: thumbBytes ? row.thumb_file : null,
+    mimeType: row.mime_type,
+    sizeBytes: Number(row.size_bytes),
+    thumbBytes,
+  };
+}
+
 export async function abandonUpload(userId: string, id: string): Promise<string[]> {
   const db = await getDb();
   const row = await getUploadRow(id, db);
@@ -941,7 +1001,7 @@ export async function dismissReportsAdmin(reelId: number, reviewer: string): Pro
 }
 
 /** Abandoned uploads (never completed within a day): marked withdrawn; returns their files to delete. */
-export async function expireStaleUploads(olderThanMs = 86_400_000): Promise<string[]> {
+export async function expireStaleUploads(olderThanMs = STALE_UPLOAD_MS): Promise<string[]> {
   const db = await getDb();
   const rows = (await db.all("SELECT id, video_file, thumb_file FROM user_uploads WHERE status = 'uploading' AND created_at < ? LIMIT 200", [
     Date.now() - olderThanMs,

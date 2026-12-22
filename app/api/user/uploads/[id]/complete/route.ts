@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, limitRequest } from "@/lib/requestGuard";
 import { requireUser } from "@/lib/userAuth";
 import { UPLOAD_LIMITS, abandonUpload, currentUploadLimits, getOwnUpload, markUploadReceived } from "@/lib/userUploads";
 import { deleteStoredFiles, storedSize } from "@/lib/userUploadStorage";
@@ -13,6 +14,8 @@ import { uploadError } from "@/lib/userUploadHttp";
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
+  const limited = await limitRequest([{ key: `upload-complete:${auth.userId}`, max: 60, windowMs: HOUR }]);
+  if (limited) return limited;
   const { id } = await ctx.params;
   try {
     const upload = await getOwnUpload(auth.userId, id);

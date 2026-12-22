@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, clientIp, limitRequest } from "@/lib/requestGuard";
 import { rotateRefreshToken } from "@/lib/db";
 import {
   REFRESH_TOKEN_TTL_DAYS,
@@ -15,6 +16,8 @@ import {
  * Only run one refresh at a time per device.
  */
 export async function POST(req: NextRequest) {
+  const limited = await limitRequest([{ key: `refresh:${clientIp(req)}`, max: 240, windowMs: HOUR }]);
+  if (limited) return limited;
   try {
     const body = await req.json().catch(() => ({}));
     const refreshToken = typeof body?.refreshToken === "string" ? body.refreshToken.trim() : "";

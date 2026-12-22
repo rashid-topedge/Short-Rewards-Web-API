@@ -122,7 +122,9 @@ export async function directPartTarget(
 /** Presigned PUT URL for one whole (small) file, valid for an hour. */
 export async function directPutTarget(
   folderType: FolderType,
-  b2FileName: string
+  b2FileName: string,
+  /** Headers the PUT must send exactly (signed), e.g. content-type and content-length. */
+  signedHeaders?: Record<string, string>
 ): Promise<{ kind: "s3-put"; url: string }> {
   const config = await getB2ConfigForFolder(folderType);
   if (!config) throw new Error("Backblaze isn't configured for this folder.");
@@ -138,6 +140,7 @@ export async function directPutTarget(
     accessKeyId: config.keyId,
     secretAccessKey: config.applicationKey,
     expiresSeconds: 3600,
+    headers: signedHeaders,
   });
   return { kind: "s3-put", url };
 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { anonymousLikeGuard } from "@/lib/requestGuard";
 import {
   decrementEpisodeLikes,
   decrementReelLikes,
@@ -49,6 +50,12 @@ export async function POST(
 
     const who = optionalUser(request);
     if (who === "expired") return authError(401, "TOKEN_EXPIRED", "Access token expired; refresh it");
+
+    if (!who) {
+      // Old app builds (no token): not tied to a user.
+      const refused = await anonymousLikeGuard(request);
+      if (refused) return refused;
+    }
 
     const fallbackReelId = await resolveFallbackReelId(id, epNum);
     if (fallbackReelId !== null) {

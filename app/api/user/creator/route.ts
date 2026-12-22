@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, limitRequest } from "@/lib/requestGuard";
 import { requireUser } from "@/lib/userAuth";
 import { getCreatorState, optInCreator, optOutCreator } from "@/lib/userUploads";
 import { uploadError } from "@/lib/userUploadHttp";
@@ -32,6 +33,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
+  const limited = await limitRequest([{ key: `creator-optin:${auth.userId}`, max: 10, windowMs: HOUR }]);
+  if (limited) return limited;
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   try {
     if (body.optIn === false) {

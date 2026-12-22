@@ -262,7 +262,7 @@ async function initDb(): Promise<DbApi> {
 
 // Bump this whenever `statements` below changes. On a cold start we read one
 // row instead of re-running ~40 DDL statements against Turso.
-const SCHEMA_VERSION = 25;
+const SCHEMA_VERSION = 26;
 
 async function createSchema(db: DbApi): Promise<void> {
   await db.run(`CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
@@ -756,6 +756,9 @@ async function createSchema(db: DbApi): Promise<void> {
     `ALTER TABLE user_uploads ADD COLUMN reward_note TEXT`,
     `CREATE INDEX IF NOT EXISTS idx_user_uploads_rewarded ON user_uploads (rewarded_at)`,
     `CREATE INDEX IF NOT EXISTS idx_user_uploads_reward_day ON user_uploads (user_id, reward_day)`,
+    // v26: the thumbnail's declared size, signed into its upload link (see lib/userUploadStorage.ts).
+    `ALTER TABLE user_uploads ADD COLUMN thumb_size_bytes INTEGER`,
+    `CREATE INDEX IF NOT EXISTS idx_redemptions_account_number ON redemption_requests (account_number)`,
   ];
 
   for (const sql of statements) {
@@ -3040,7 +3043,20 @@ export async function listRedemptionsAdmin(options: {
     offset,
     cursor: options.cursor,
   });
-  return { total, limit, offset, nextCursor, items: rows.map(mapRedemptionRequest) };
+  const items = rows.map(mapRedemptionRequest);
+  // Many accounts cashing out to one wallet is the usual sign of farmed accounts.
+  const numbers = [...new Set(items.map((r) => r.accountNumber).filter(Boolean))];
+  if (numbers.length) {
+    const db = await getDb();
+    const shared = (await db.all(
+      `SELECT account_number, COUNT(DISTINCT user_id) AS users FROM redemption_requests
+       WHERE account_number IN (${numbers.map(() => "?").join(",")}) GROUP BY account_number`,
+      numbers
+    )) as { account_number: string; users: number }[];
+    const byNumber = new Map(shared.map((s) => [s.account_number, Number(s.users)]));
+    for (const r of items) r.otherUsersWithAccount = Math.max(0, (byNumber.get(r.accountNumber) ?? 1) - 1);
+  }
+  return { total, limit, offset, nextCursor, items };
 }
 
 export async function processRedemptionAdmin(
@@ -4689,6 +4705,17 @@ export type FirebaseRecovery = {
  *    claimed → bind the UID to it, once;
  * 4. else → create a new account whose user_id is the UID.
  */
+/** True when signing in with this Firebase user (or Google account) would reach an existing account. */
+export async function firebaseAccountExists(uid: string, googleSub: string | null): Promise<boolean> {
+  const db = await getDb();
+  const row = await db.get(
+    `SELECT 1 AS hit FROM users WHERE firebase_uid = ? OR user_id = ?
+       ${googleSub ? "OR google_sub = ?" : ""} LIMIT 1`,
+    googleSub ? [uid, uid, googleSub] : [uid, uid]
+  );
+  return Boolean(row);
+}
+
 export async function resolveFirebaseUser(input: {
   uid: string;
   googleSub: string | null;

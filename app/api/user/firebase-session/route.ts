@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkReferralQualification, getOrCreateUser, logActivity, resolveFirebaseUser } from "@/lib/db";
+import { HOUR, clientIp, limitRequest } from "@/lib/requestGuard";
+import { checkReferralQualification, firebaseAccountExists, getOrCreateUser, logActivity, resolveFirebaseUser } from "@/lib/db";
+import { signupLimit } from "@/lib/requestGuard";
 import { FirebaseTokenError, verifyFirebaseIdToken } from "@/lib/firebaseAuth";
 import { authError, isValidUserId, issueSession } from "@/lib/userAuth";
 
@@ -25,6 +27,8 @@ import { authError, isValidUserId, issueSession } from "@/lib/userAuth";
  *                              account the phone was using is left as it is)
  */
 export async function POST(req: NextRequest) {
+  const limited = await limitRequest([{ key: `fb-session:${clientIp(req)}`, max: 120, windowMs: HOUR }]);
+  if (limited) return limited;
   try {
     const body = await req.json().catch(() => ({}));
     const idToken = typeof body?.firebaseIdToken === "string" ? body.firebaseIdToken.trim() : "";
@@ -52,6 +56,13 @@ export async function POST(req: NextRequest) {
       typeof body?.legacyUserId === "string" && isValidUserId(body.legacyUserId.trim())
         ? body.legacyUserId.trim()
         : null;
+
+    // A brand-new account (Firebase anonymous users are free to make): same
+    // per-network limit as POST /api/user/sync, because new accounts get a bonus.
+    if (!legacyUserId && !(await firebaseAccountExists(identity.uid, identity.googleSub))) {
+      const limited = await signupLimit(req);
+      if (limited) return limited;
+    }
 
     const result = await resolveFirebaseUser({
       uid: identity.uid,

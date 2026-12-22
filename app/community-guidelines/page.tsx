@@ -42,7 +42,11 @@ export default function CommunityGuidelinesPage() {
           <ul className="list-disc space-y-1.5 pl-5">
             <li>You must be 18 or older and have linked a Google account in the app.</li>
             <li>Uploading is optional and off by default. You can turn it off at any time in Settings.</li>
-            <li>Uploads don&apos;t earn coins.</li>
+            <li>
+              When creator rewards are on, a video earns coins once, when it&apos;s approved and published. The app shows
+              the current amounts. Coins aren&apos;t paid for videos that are rejected, and breaking these rules can cost
+              you your creator access.
+            </li>
           </ul>
         </Section>
 

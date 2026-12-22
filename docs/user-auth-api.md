@@ -372,3 +372,22 @@ GET  /api/user/redeem                                   Authorization: Bearer <a
   again rather than storing the link.
 - **REJECTED:** show `adminNotes` (the reason); the coins are already back in the balance.
 - **PENDING:** `receiptUrl` and `transactionRef` are `null`.
+
+## Abuse limits (429 `RATE_LIMITED`)
+
+Counted in the database, so they hold across all server instances. Answer: 429
+`{ error, code: "RATE_LIMITED" }` with `Retry-After` (seconds); show `error` and let the user retry later.
+
+| Endpoint | Limit |
+|---|---|
+| New accounts (`/sync` with `requestToken`, `/firebase-session` for a new user) | `SIGNUP_LIMIT_PER_HOUR` per network (default 30), code `TOO_MANY_ACCOUNTS` |
+| `POST /api/user/login-google` | 120 per network per hour |
+| `POST /api/user/link-google` | 10 per user per hour |
+| `POST /api/user/referral/apply` | 10 per user per hour |
+| `POST /api/user/redeem` | 5 per user per hour; account title up to 80 chars, account number 4-40 letters/digits/spaces/dashes |
+| `POST /api/user/creator`, `/blocks`, `/hidden-reels`, upload complete/delete/renew | 10-200 per user per hour |
+| Likes without a token (old builds) | refused unless `USER_AUTH_ALLOW_LEGACY=true`, then 60 per network per hour |
+
+Community uploads: `sizeBytes` and `thumbnailBytes` must be the files' exact sizes and the PUT must send the
+`Content-Type` from the response: both are signed into the upload link. Expired links:
+`POST /api/user/uploads/{id}/renew` (unfinished uploads are kept 3 days).

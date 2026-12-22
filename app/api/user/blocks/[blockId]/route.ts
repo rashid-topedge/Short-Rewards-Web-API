@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, limitRequest } from "@/lib/requestGuard";
 import { requireUser } from "@/lib/userAuth";
 import { unblock } from "@/lib/userUploads";
 
@@ -6,6 +7,8 @@ import { unblock } from "@/lib/userUploads";
 export async function DELETE(req: NextRequest, ctx: { params: Promise<{ blockId: string }> }) {
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
+  const limited = await limitRequest([{ key: `unblock:${auth.userId}`, max: 60, windowMs: HOUR }]);
+  if (limited) return limited;
   const blockId = parseInt((await ctx.params).blockId, 10);
   if (!Number.isFinite(blockId)) return NextResponse.json({ error: "Invalid block id" }, { status: 400 });
   try {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  getDb,
   getOrCreateUser,
   getReel,
   linkGoogleAccount,
@@ -16,7 +17,9 @@ import {
   UPLOAD_LIMITS,
   approveUpload,
   blockCreatorOfReel,
+  STALE_UPLOAD_MS,
   deleteOwnUpload,
+  expireStaleUploads,
   getCreatorState,
   hideReel,
   listMyUploads,
@@ -26,6 +29,7 @@ import {
   optOutCreator,
   rejectUpload,
   removePublishedUpload,
+  renewUpload,
   reportReel,
   setUploadsFeatureEnabled,
   startUpload,
@@ -41,7 +45,7 @@ const newUser = async (google = true) => {
 const optIn = (userId: string, name = "Test Creator") =>
   optInCreator(userId, { displayName: name, ageConfirmed: true, guidelinesVersion: GUIDELINES_VERSION });
 
-const video = { title: "My clip", description: "hello", mimeType: "video/mp4", sizeBytes: 1_000_000, durationSeconds: 30, withThumbnail: true };
+const video = { title: "My clip", description: "hello", mimeType: "video/mp4", sizeBytes: 1_000_000, durationSeconds: 30, withThumbnail: true, thumbnailBytes: 20_000 };
 
 /** Upload → received → approved; returns the reel id. */
 async function publish(userId: string): Promise<number> {
@@ -214,6 +218,35 @@ describe("community uploads", () => {
     expect(res).toMatchObject({ ok: true, reelId: null });
     expect((res as { files: string[] }).files).toHaveLength(2);
     expect((await listMyUploads(creator)).some((u) => u.id === s.upload.id)).toBe(false);
+  });
+
+  it("renews upload links for unfinished uploads until they go stale, then withdraws them", async () => {
+    const creator = await newUser();
+    await optIn(creator);
+    const s = await startUpload(creator, video);
+    if (!s.ok) throw new Error(s.code);
+
+    const renewed = await renewUpload(creator, s.upload.id);
+    expect(renewed).toMatchObject({ ok: true, videoFile: s.videoFile, thumbFile: s.thumbFile, mimeType: "video/mp4" });
+    expect(await renewUpload(await newUser(), s.upload.id)).toEqual({ ok: false, code: "NOT_FOUND" });
+
+    // A day offline is fine; past the stale limit it's withdrawn and can't be renewed.
+    const db = await getDb();
+    await db.run("UPDATE user_uploads SET created_at = ? WHERE id = ?", [Date.now() - 86_400_000 - 60_000, s.upload.id]);
+    expect((await renewUpload(creator, s.upload.id)).ok).toBe(true);
+    expect(await expireStaleUploads()).not.toContain(s.videoFile);
+
+    await db.run("UPDATE user_uploads SET created_at = ? WHERE id = ?", [Date.now() - STALE_UPLOAD_MS - 60_000, s.upload.id]);
+    expect(await renewUpload(creator, s.upload.id)).toEqual({ ok: false, code: "UPLOAD_EXPIRED" });
+    expect(await expireStaleUploads()).toContain(s.videoFile);
+    expect(await renewUpload(creator, s.upload.id)).toEqual({ ok: false, code: "UPLOAD_EXPIRED" });
+    expect((await listMyUploads(creator)).some((u) => u.id === s.upload.id)).toBe(false);
+
+    // Finished uploads have nothing to renew.
+    const t = await startUpload(creator, video);
+    if (!t.ok) throw new Error(t.code);
+    await markUploadReceived(creator, t.upload.id, 1000, true);
+    expect(await renewUpload(creator, t.upload.id)).toEqual({ ok: false, code: "NOT_UPLOADING" });
   });
 });
 

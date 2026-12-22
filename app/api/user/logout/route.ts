@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, clientIp, limitRequest } from "@/lib/requestGuard";
 import { revokeRefreshTokenFamily } from "@/lib/db";
 import { hashRefreshToken } from "@/lib/userAuth";
 
@@ -8,6 +9,8 @@ import { hashRefreshToken } from "@/lib/userAuth";
  * expires (max 30 minutes), so the app should also delete it locally.
  */
 export async function POST(req: NextRequest) {
+  const limited = await limitRequest([{ key: `logout:${clientIp(req)}`, max: 120, windowMs: HOUR }]);
+  if (limited) return limited;
   try {
     const body = await req.json().catch(() => ({}));
     const refreshToken = typeof body?.refreshToken === "string" ? body.refreshToken.trim() : "";

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, limitRequest } from "@/lib/requestGuard";
 import { requireUser } from "@/lib/userAuth";
 import { blockCreatorOfReel, listBlocks } from "@/lib/userUploads";
 import { uploadError } from "@/lib/userUploadHttp";
@@ -23,6 +24,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
+  const limited = await limitRequest([{ key: `block:${auth.userId}`, max: 60, windowMs: HOUR }]);
+  if (limited) return limited;
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   try {
     const result = await blockCreatorOfReel(auth.userId, body.reelId);

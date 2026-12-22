@@ -16,6 +16,7 @@ import {
   Coins,
   DollarSign,
   AlertCircle,
+  AlertTriangle,
   ShieldCheck,
 } from "lucide-react";
 import { useCursorPager } from "@/components/admin/useCursorPager";
@@ -342,6 +343,15 @@ export default function AdminPayoutsPage() {
                       <p className="font-mono text-neutral-400 text-[11px]">
                         {r.accountNumber} {r.bankName ? `(${r.bankName})` : ""}
                       </p>
+                      {(r.otherUsersWithAccount ?? 0) > 0 && (
+                        <span
+                          className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30 text-[10px] font-bold"
+                          title="Other app accounts have asked for payouts to this same account number. Check for farmed accounts before paying."
+                        >
+                          <AlertTriangle className="w-3 h-3" /> Used by {r.otherUsersWithAccount} other account
+                          {r.otherUsersWithAccount === 1 ? "" : "s"}
+                        </span>
+                      )}
                     </td>
                     <td className="py-3.5 px-4">
                       {r.status === "PENDING" && (
@@ -452,6 +462,12 @@ export default function AdminPayoutsPage() {
                 <div className="col-span-2">
                   <span className="text-neutral-500 block text-[10px]">Account Number / IBAN</span>
                   <span className="font-mono font-bold text-amber-300 text-sm">{selectedRedemption.accountNumber}</span>
+                  {(selectedRedemption.otherUsersWithAccount ?? 0) > 0 && (
+                    <span className="text-red-300 block text-[11px] mt-1 font-semibold">
+                      Warning: {selectedRedemption.otherUsersWithAccount} other account
+                      {selectedRedemption.otherUsersWithAccount === 1 ? " has" : "s have"} asked for payouts to this number.
+                    </span>
+                  )}
                   {selectedRedemption.bankName && (
                     <span className="text-neutral-400 block text-[10px] mt-0.5">Bank: {selectedRedemption.bankName}</span>
                   )}

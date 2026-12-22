@@ -54,7 +54,8 @@ export function generateUserId(): string {
   return `u_${crypto.randomUUID().replace(/-/g, "")}`;
 }
 
-function legacyAllowed(): boolean {
+/** True while old app builds (no tokens) are still accepted (USER_AUTH_ALLOW_LEGACY=true). */
+export function legacyAllowed(): boolean {
   return process.env.USER_AUTH_ALLOW_LEGACY === "true";
 }
 

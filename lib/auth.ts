@@ -267,12 +267,18 @@ export async function getStaffSessionFromCookies(): Promise<StaffSession | null>
   }
 }
 
+/** Secure (HTTPS-only) cookies in production unless COOKIE_SECURE=false; opt in elsewhere with COOKIE_SECURE=true. */
+function cookieSecure(): boolean {
+  if (process.env.COOKIE_SECURE === "false") return false;
+  return process.env.COOKIE_SECURE === "true" || process.env.NODE_ENV === "production";
+}
+
 export function setAdminCookie(res: NextResponse, token: string): void {
   res.cookies.set({
     name: COOKIE_NAME,
     value: token,
     httpOnly: true,
-    secure: process.env.COOKIE_SECURE === "true",
+    secure: cookieSecure(),
     sameSite: "lax",
     path: "/",
     maxAge: SESSION_TTL_MS / 1000,
@@ -284,7 +290,7 @@ export function clearAdminCookie(res: NextResponse): void {
     name: COOKIE_NAME,
     value: "",
     httpOnly: true,
-    secure: process.env.COOKIE_SECURE === "true",
+    secure: cookieSecure(),
     sameSite: "lax",
     path: "/",
     maxAge: 0,

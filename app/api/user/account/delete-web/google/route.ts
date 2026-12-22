@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, clientIp, limitRequest } from "@/lib/requestGuard";
 import { DELETE_PAGE_COOKIE, DELETE_PAGE_COOKIE_PATH } from "@/lib/deletePageCookie";
 import { GoogleTokenError, isGoogleSignInConfigured, verifyGoogleIdToken } from "@/lib/googleAuth";
 
@@ -14,6 +15,8 @@ import { GoogleTokenError, isGoogleSignInConfigured, verifyGoogleIdToken } from 
  * This URL must be listed under "Authorized redirect URIs" of the Web client.
  */
 export async function POST(req: NextRequest) {
+  const limited = await limitRequest([{ key: `delete-web-google:${clientIp(req)}`, max: 20, windowMs: HOUR }]);
+  if (limited) return limited;
   const back = (query = "") => {
     const res = new NextResponse(null, { status: 303, headers: { Location: new URL(`/delete-account${query}`, req.url).toString() } });
     res.headers.set("Cache-Control", "no-store");

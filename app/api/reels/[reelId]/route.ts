@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
+import { anonymousLikeGuard } from "@/lib/requestGuard";
 import {
   decrementReelLikes,
   getReel,
@@ -106,6 +107,8 @@ export async function POST(
     }
 
     // Legacy (no token): not tied to a user.
+    const refused = await anonymousLikeGuard(req);
+    if (refused) return refused;
     if (!like) {
       await decrementReelLikes(id);
       return NextResponse.json({ success: true, message: "Like removed" });

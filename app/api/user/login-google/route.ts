@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, clientIp, limitRequest } from "@/lib/requestGuard";
 import { findOrCreateUserForGoogle, getOrCreateUser } from "@/lib/db";
 import { GoogleTokenError, isGoogleSignInConfigured, verifyGoogleIdToken } from "@/lib/googleAuth";
 import { authError, generateUserId, issueSession } from "@/lib/userAuth";
@@ -12,6 +13,8 @@ import { authError, generateUserId, issueSession } from "@/lib/userAuth";
  * accounts after link-google returned GOOGLE_ACCOUNT_IN_USE.
  */
 export async function POST(req: NextRequest) {
+  const limited = await limitRequest([{ key: `login-google:${clientIp(req)}`, max: 120, windowMs: HOUR }]);
+  if (limited) return limited;
   try {
     if (!isGoogleSignInConfigured()) {
       return authError(503, "GOOGLE_NOT_CONFIGURED", "Google sign-in is not configured on the server");

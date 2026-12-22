@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, limitRequest } from "@/lib/requestGuard";
 import { requireUser } from "@/lib/userAuth";
 import { hideReel } from "@/lib/userUploads";
 
@@ -6,6 +7,8 @@ import { hideReel } from "@/lib/userUploads";
 export async function POST(req: NextRequest) {
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
+  const limited = await limitRequest([{ key: `hide-reel:${auth.userId}`, max: 200, windowMs: HOUR }]);
+  if (limited) return limited;
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   try {
     const hidden = await hideReel(auth.userId, body.reelId);

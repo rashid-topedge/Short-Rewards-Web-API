@@ -1,10 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateStaff, loginBlockedFor, setAdminCookie } from "@/lib/auth";
 import { logActivity } from "@/lib/db";
-
-function clientIp(req: NextRequest): string {
-  return req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "";
-}
+import { MINUTE, clientIp, limitRequest } from "@/lib/requestGuard";
 
 /**
  * POST /api/admin/login  { username, password }
@@ -22,6 +19,16 @@ export async function POST(req: NextRequest) {
     }
 
     const ip = clientIp(req);
+    // Counted in the database, so the limits hold across every server instance
+    // (the per-instance failure count below reacts faster on the same one).
+    const limited = await limitRequest(
+      [
+        { key: `admin-login:${ip}`, max: 20, windowMs: 15 * MINUTE },
+        { key: `admin-login-user:${username.toLowerCase().slice(0, 64)}|${ip}`, max: 8, windowMs: 15 * MINUTE },
+      ],
+      "Too many sign-in attempts. Try again in a few minutes."
+    );
+    if (limited) return limited;
     const wait = loginBlockedFor(username, ip);
     if (wait > 0) {
       return NextResponse.json(

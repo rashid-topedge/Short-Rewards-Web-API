@@ -11,8 +11,18 @@ import { enqueueB2FileNames } from "@/lib/db";
 const FOLDER = "reels" as const;
 export const PRESIGNED_URL_TTL_SECONDS = 3600;
 
-export async function presignedPut(fileName: string): Promise<string> {
-  return (await directPutTarget(FOLDER, fileName)).url;
+/**
+ * A one-hour upload link for exactly this file: its type and size are signed in,
+ * so the link can't be used to store something else (e.g. a web page served
+ * from our CDN) or a bigger file than the one checked.
+ */
+export async function presignedPut(fileName: string, file: { contentType: string; sizeBytes: number }): Promise<string> {
+  return (
+    await directPutTarget(FOLDER, fileName, {
+      "content-type": file.contentType,
+      "content-length": String(file.sizeBytes),
+    })
+  ).url;
 }
 
 /** Size of the stored file in bytes, or null when it isn't there (yet). */

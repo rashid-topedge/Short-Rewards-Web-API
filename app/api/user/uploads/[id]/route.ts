@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
+import { HOUR, limitRequest } from "@/lib/requestGuard";
 import { processB2DeleteQueue } from "@/lib/b2Cleanup";
 import { deleteReelAdmin } from "@/lib/db";
 import { requireUser } from "@/lib/userAuth";
@@ -13,6 +14,8 @@ import { uploadError } from "@/lib/userUploadHttp";
 export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
+  const limited = await limitRequest([{ key: `upload-delete:${auth.userId}`, max: 60, windowMs: HOUR }]);
+  if (limited) return limited;
   const { id } = await ctx.params;
   try {
     const result = await deleteOwnUpload(auth.userId, id);

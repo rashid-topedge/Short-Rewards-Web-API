@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, limitRequest } from "@/lib/requestGuard";
 import {
   ACCOUNT_DELETION_GRACE_DAYS,
   cancelAccountDeletion,
@@ -29,6 +30,8 @@ export async function POST(req: NextRequest) {
   try {
     const auth = await requireUser(req);
     if (!auth.ok) return auth.response;
+    const limited = await limitRequest([{ key: `account-delete:${auth.userId}`, max: 10, windowMs: HOUR }]);
+    if (limited) return limited;
     const body = await req.json().catch(() => ({}));
     if (body?.confirm !== true) {
       return authError(400, "CONFIRM_REQUIRED", 'Send { "confirm": true } to delete the account');
@@ -59,6 +62,8 @@ export async function DELETE(req: NextRequest) {
   try {
     const auth = await requireUser(req);
     if (!auth.ok) return auth.response;
+    const limited = await limitRequest([{ key: `account-delete:${auth.userId}`, max: 10, windowMs: HOUR }]);
+    if (limited) return limited;
     if (!(await cancelAccountDeletion(auth.userId))) return authError(404, "ACCOUNT_NOT_FOUND", "Account not found");
     return NextResponse.json({ success: true, message: "Your account will not be deleted.", deletionRequestedAt: null, deletionDueAt: null });
   } catch (err) {

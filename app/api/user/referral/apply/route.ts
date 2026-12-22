@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { HOUR, limitRequest } from "@/lib/requestGuard";
 import { applyReferralCode, getOrCreateUser, getReferralSummary } from "@/lib/db";
 import { requireUser } from "@/lib/userAuth";
 
@@ -24,6 +25,8 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const auth = await requireUser(req);
     if (!auth.ok) return auth.response;
+    const limited = await limitRequest([{ key: `referral-apply:${auth.userId}`, max: 10, windowMs: HOUR }]);
+    if (limited) return limited;
 
     const result = await applyReferralCode(auth.userId, body?.code);
     if (!result.ok) {
