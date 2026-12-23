@@ -93,8 +93,14 @@ export async function GET(req: NextRequest) {
           ...(liked ? { liked: liked.has(reel.reelId) } : {}),
         })),
       },
-      // Per-user order (and short-lived signed links): never cache in shared caches.
-      { headers: { "Cache-Control": userId ? "private, no-store" : "private, max-age=0" } }
+      // Signed in: per-user order, never shared. Signed out: newest/trending/search pages are the
+      // same for everyone, so the CDN may answer repeats for 30 s (random stays uncached).
+      {
+        headers: {
+          "Cache-Control":
+            userId ? "private, no-store" : sort === "random" ? "private, max-age=0" : "public, s-maxage=30, stale-while-revalidate=120",
+        },
+      }
     );
   } catch (err) {
     console.error("Failed to list reels:", err);

@@ -1,3 +1,6 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "fluid": true,
+  "regions": ["bom1"],
   "crons": [{ "path": "/api/cron/purge-accounts", "schedule": "17 22 * * *" }]
 }

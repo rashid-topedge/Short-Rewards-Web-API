@@ -38,7 +38,9 @@ export async function GET(
       { ...signed, ...(userId ? { liked: Boolean(liked) } : {}) },
       {
         headers: {
-          "Cache-Control": "no-store",
+          // Signed in: has `liked`, per user. Signed out: the same for everyone, so the CDN
+          // can answer repeats (it never caches requests that carry an Authorization header).
+          "Cache-Control": userId ? "private, no-store" : "public, s-maxage=60, stale-while-revalidate=300",
         },
       }
     );

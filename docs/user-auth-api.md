@@ -338,6 +338,20 @@ POST /api/dramas/{dramaId} { action: "view" }   (legacy, same as /view) → { su
 - Drama IDs of new dramas never reuse old ones, so episode rewards
   (`POST /api/user/reward/episode {dramaId, ep}`) keep working as before.
 
+## Keeping server costs down (caching)
+
+Vercel's CDN can answer a repeated request without running the backend, but **never for a
+request that carries an `Authorization` header**. So:
+
+- **Don't send the token** on `GET /api/dramas` (list/search/tag) or `GET /api/user/rewards/config`:
+  they are the same for everyone and are cached for 60 s.
+- `GET /api/dramas/{id}`, `/episodes` and `GET /api/reels/{id}` are cached (60 s) **only without a
+  token**. Send the token only where you need the per-user fields (`liked`, `rewardClaimed`), e.g.
+  on the detail screen; background fetches for covers, tags or prefetching can go without it.
+- `GET /api/reels` without a token (newest/trending/search, not `random`) is cached for 30 s.
+- Avoid polling and repeated identical calls; cache responses in the app (signed media links stay
+  valid for 7 days).
+
 ## Creator rewards (community uploads)
 
 ```

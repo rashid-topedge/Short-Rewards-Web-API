@@ -52,7 +52,8 @@ export async function GET(
         rewardCoins: reelCoinsForDuration(rewards.reel, reel.durationSeconds),
         ...(userId ? { rewardClaimed: Boolean(claimed), liked: Boolean(liked?.has(id)) } : {}),
       },
-      { headers: { "Cache-Control": "private, no-store" } }
+      // Signed in: has rewardClaimed / liked. Signed out: the same for everyone (signed links last 7 days).
+      { headers: { "Cache-Control": userId ? "private, no-store" : "public, s-maxage=60, stale-while-revalidate=300" } }
     );
   } catch (err) {
     console.error("Failed to load reel:", err);

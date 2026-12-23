@@ -78,7 +78,8 @@ export async function GET(
       { dramaId: id, episodes },
       {
         headers: {
-          "Cache-Control": "no-store",
+          // Signed in: has rewardClaimed / liked, per user. Signed out: shared (see the drama detail route).
+          "Cache-Control": userId ? "private, no-store" : "public, s-maxage=60, stale-while-revalidate=300",
         },
       },
     );
