@@ -4,14 +4,14 @@ import { logActivity, reviewReferralAdmin } from "@/lib/db";
 import { actorOf } from "@/lib/reelPermissions";
 
 /**
- * POST /api/admin/referrals/:refereeId  { action: "reject" | "pay", note? }
- * Pending referrals only. "pay" pays both sides now, even if the rules aren't met.
+ * POST /api/admin/referrals/:userId  { action: "reject" | "pay", note? }
+ * :userId is the invited user (referee). Pending referrals only. "pay" pays both sides now, even if the rules aren't met.
  */
-export async function POST(req: NextRequest, ctx: { params: Promise<{ refereeId: string }> }) {
+export async function POST(req: NextRequest, ctx: { params: Promise<{ userId: string }> }) {
   const session = await getStaffSession(req);
   if (session?.role !== "admin") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const refereeId = decodeURIComponent((await ctx.params).refereeId);
+  const refereeId = decodeURIComponent((await ctx.params).userId);
   const body = await req.json().catch(() => ({}));
   const action = body?.action;
   const note = typeof body?.note === "string" ? body.note.trim().slice(0, 500) : "";

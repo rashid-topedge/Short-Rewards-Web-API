@@ -11,15 +11,15 @@ const STATUS: Record<string, number> = {
   ALREADY_AWARDED: 409,
 };
 
-/** POST /api/admin/referrals/:referrerId/milestones/:milestoneId { note? } */
+/** POST /api/admin/referrals/:userId/milestones/:milestoneId { note? }; :userId is the inviter (referrer). */
 export async function POST(
   req: NextRequest,
-  ctx: { params: Promise<{ referrerId: string; milestoneId: string }> }
+  ctx: { params: Promise<{ userId: string; milestoneId: string }> }
 ) {
   const session = await getStaffSession(req);
   if (session?.role !== "admin") return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { referrerId, milestoneId } = await ctx.params;
+  const { userId: referrerId, milestoneId } = await ctx.params;
   const body = await req.json().catch(() => ({}));
   const note = typeof body?.note === "string" ? body.note.trim().slice(0, 500) : "";
   const actor = actorOf(session);

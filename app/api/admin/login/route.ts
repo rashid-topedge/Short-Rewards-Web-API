@@ -78,7 +78,15 @@ export async function POST(req: NextRequest) {
     });
     setAdminCookie(response, result.token);
     return response;
-  } catch {
+  } catch (err) {
+    console.error("Admin sign-in failed:", err);
+    // libSQL reports an unreachable database as fetch's "fetch failed" (the reason is in err.cause).
+    if (err instanceof Error && /fetch failed/i.test(err.message)) {
+      return NextResponse.json(
+        { error: "The server can't reach the database right now. Check its internet connection and try again.", code: "DATABASE_UNREACHABLE" },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

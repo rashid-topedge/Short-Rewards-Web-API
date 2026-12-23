@@ -308,7 +308,7 @@ export default function CreatorRewardsPage() {
       </Card>
 
       {/* Sticky save bar */}
-      <div className="fixed bottom-0 left-64 right-0 z-20 border-t border-[#1e283b] bg-[#0b1019]/95 backdrop-blur">
+      <div className="fixed bottom-0 left-0 right-0 z-20 transition-[left] duration-200 ease-out motion-reduce:transition-none lg:left-[var(--admin-sidebar)] border-t border-[#1e283b] bg-[#0b1019]/95 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-col gap-2 px-6 py-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-h-5 text-sm" aria-live="polite">
             {errors.length > 0 ? (
