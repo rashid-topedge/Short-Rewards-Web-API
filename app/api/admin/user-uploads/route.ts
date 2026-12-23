@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { requireAdminOrLeadSession } from "@/lib/adminCommunity";
-import { REASON_LABELS, REJECTION_REASONS, expireStaleUploads, listUploadsAdmin, uploadsFeatureEnabled, type UploadStatus } from "@/lib/userUploads";
+import { getCreatorRewardConfig } from "@/lib/db";
+import { creatorCoinsForDuration } from "@/lib/creatorRewardConfig";
+import { REASON_LABELS, REJECTION_REASONS, STRIKES_TO_SUSPEND, STRIKE_REASONS, expireStaleUploads, listUploadsAdmin, uploadsFeatureEnabled, type UploadStatus } from "@/lib/userUploads";
 import { deleteStoredFiles, previewUrls } from "@/lib/userUploadStorage";
 
 const STATUSES = new Set(["pending_review", "approved", "rejected", "removed", "all"]);
@@ -17,9 +19,10 @@ export async function GET(req: NextRequest) {
   const statusParam = sp.get("status") || "pending_review";
   const status = (STATUSES.has(statusParam) ? statusParam : "pending_review") as UploadStatus | "all";
   try {
-    const [data, enabled] = await Promise.all([
+    const [data, enabled, rewards] = await Promise.all([
       listUploadsAdmin({ status, cursor: sp.get("cursor"), limit: Number(sp.get("limit")) || 20 }),
       uploadsFeatureEnabled(),
+      getCreatorRewardConfig(),
     ]);
     const previews = await previewUrls(data.items.flatMap((u) => [u.videoFile, u.thumbFile]));
     // Uploads never finished within a day: tidy up in the background.
@@ -36,9 +39,12 @@ export async function GET(req: NextRequest) {
         ...u,
         previewUrl: previews.get(u.videoFile) ?? null,
         previewThumbnailUrl: u.thumbFile ? previews.get(u.thumbFile) ?? null : null,
+        // By the length the app reported; the daily limit or the measured length can change what is paid.
+        rewardCoins: rewards.enabled ? creatorCoinsForDuration(rewards, u.durationSeconds) : null,
       })),
       enabled,
-      reasons: REJECTION_REASONS.map((value) => ({ value, label: REASON_LABELS[value] })),
+      reasons: REJECTION_REASONS.map((value) => ({ value, label: REASON_LABELS[value], strike: STRIKE_REASONS.has(value) })),
+      strikesToSuspend: STRIKES_TO_SUSPEND,
     });
   } catch (err) {
     console.error("Failed to list community uploads:", err);

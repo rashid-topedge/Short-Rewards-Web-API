@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Check, Flag, Loader2, ShieldAlert, Users, X } from "lucide-react";
+import ReviewQueue, { type ReviewReason } from "@/components/admin/ReviewQueue";
 
 type Upload = {
   id: string;
@@ -19,6 +20,7 @@ type Upload = {
   createdAt: number;
   previewUrl: string | null;
   previewThumbnailUrl: string | null;
+  rewardCoins: number | null;
   creator: {
     displayName: string | null;
     status: "none" | "active" | "suspended" | "banned";
@@ -44,7 +46,7 @@ type Report = {
   previewUrl: string | null;
 };
 
-type Reason = { value: string; label: string };
+type Reason = ReviewReason;
 
 const TABS = [
   { value: "pending_review", label: "Review queue" },
@@ -143,6 +145,7 @@ export default function CommunityPage() {
   const [reasons, setReasons] = useState<Reason[]>([]);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
+  const [strikesToSuspend, setStrikesToSuspend] = useState(3);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -161,6 +164,7 @@ export default function CommunityPage() {
       pendingCount: number;
       enabled: boolean;
       reasons: Reason[];
+      strikesToSuspend: number;
     };
   }, []);
 
@@ -181,6 +185,7 @@ export default function CommunityPage() {
       setEnabled(first.enabled);
       setReasons(first.reasons);
       setPendingCount(first.pendingCount);
+      setStrikesToSuspend(first.strikesToSuspend);
       setReports(reportItems);
       setUploads(tab === "reports" ? [] : first.items);
       setNextCursor(tab === "reports" ? null : first.nextCursor);
@@ -223,6 +228,9 @@ export default function CommunityPage() {
       setError("Couldn't load more.");
     }
   };
+
+  const loadQueuePage = useCallback((cursor: string | null) => loadUploads("pending_review", cursor), [loadUploads]);
+  const changePendingCount = useCallback((delta: number) => setPendingCount((n) => Math.max(0, n + delta)), []);
 
   const toggleEnabled = async () => {
     if (enabled === null) return;
@@ -277,18 +285,18 @@ export default function CommunityPage() {
   };
 
   return (
-    <div className="space-y-6 text-neutral-100">
-      <div className="flex flex-col justify-between gap-4 md:flex-row md:items-start">
+    <div className="space-y-3 text-neutral-100 lg:space-y-6">
+      <div className="flex items-center justify-between gap-4 lg:items-start">
         <div>
-          <h1 className="flex items-center gap-2.5 text-2xl font-bold text-white">
-            <Users className="h-6 w-6 text-purple-300" aria-hidden="true" /> Community uploads
+          <h1 className="flex items-center gap-2.5 whitespace-nowrap text-lg font-bold text-white lg:text-2xl">
+            <Users className="h-6 w-6 shrink-0 text-purple-300 max-lg:hidden" aria-hidden="true" /> Community uploads
           </h1>
-          <p className="mt-1 text-sm text-neutral-300">
+          <p className="mt-1 text-sm text-neutral-300 max-lg:hidden">
             Videos uploaded by creators in the app. Nothing is public until you approve it.
           </p>
         </div>
-        <div className="flex items-center gap-3 self-start rounded-xl border border-[#2b3850] bg-[#161c28] px-4 py-2">
-          <span className="text-sm text-neutral-200">Uploads in the app</span>
+        <div className="flex items-center gap-3 rounded-xl border border-[#2b3850] bg-[#161c28] px-3 py-2 lg:px-4">
+          <span className="text-sm text-neutral-200">Uploads<span className="max-lg:sr-only"> in the app</span></span>
           <button
             type="button"
             role="switch"
@@ -314,6 +322,8 @@ export default function CommunityPage() {
             onClick={() => {
               if (t.value === tab) return;
               setLoading(true);
+              setUploads([]);
+              setNextCursor(null);
               setTab(t.value);
             }}
             className={`h-9 rounded-lg px-3 text-sm font-semibold transition ${tab === t.value ? "bg-purple-600 text-white" : "text-neutral-300 hover:text-white"}`}
@@ -412,10 +422,22 @@ export default function CommunityPage() {
             ))}
           </ul>
         )
+      ) : tab === "pending_review" && reasons.length === 0 ? (
+        // Never loaded: the error above says why.
+        <button type="button" onClick={() => void refresh()} className="h-10 rounded-xl border border-[#2b3850] px-4 text-sm font-semibold text-neutral-100 hover:bg-white/5">
+          Try again
+        </button>
+      ) : tab === "pending_review" ? (
+        <ReviewQueue
+          initialItems={uploads}
+          initialCursor={nextCursor}
+          reasons={reasons}
+          strikesToSuspend={strikesToSuspend}
+          loadPage={loadQueuePage}
+          onCountChange={changePendingCount}
+        />
       ) : uploads.length === 0 ? (
-        <p className="rounded-2xl border border-[#1e283b] bg-[#0f141f] py-14 text-center text-sm text-neutral-400">
-          {tab === "pending_review" ? "Nothing waiting for review." : "No uploads yet."}
-        </p>
+        <p className="rounded-2xl border border-[#1e283b] bg-[#0f141f] py-14 text-center text-sm text-neutral-400">No uploads yet.</p>
       ) : (
         <ul className="space-y-4">
           {uploads.map((u) => (

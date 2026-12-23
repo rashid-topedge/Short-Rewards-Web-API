@@ -67,7 +67,7 @@ export const REJECTION_REASONS = [
 export type RejectionReason = (typeof REJECTION_REASONS)[number];
 
 /** Reasons that add a strike (low quality / other don't). */
-const STRIKE_REASONS = new Set<string>(["sexual_content", "violence", "harassment", "hate", "spam", "copyright", "dangerous"]);
+export const STRIKE_REASONS: ReadonlySet<string> = new Set<string>(["sexual_content", "violence", "harassment", "hate", "spam", "copyright", "dangerous"]);
 
 export const REPORT_REASONS = [
   "sexual_content",

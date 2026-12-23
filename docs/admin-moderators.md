@@ -29,6 +29,14 @@ The console has three roles.
 - When a moderator deletes their drama, its episodes and files are deleted. Linked reels they may manage are deleted too; other people's linked reels (e.g. yours) are only unlinked and stay.
 - Every drama, episode upload, replace and delete is in the Activity log (with "created by …" when a lead changes someone else's drama).
 
+## Reviewing community uploads
+
+- **Community Uploads → Review queue** plays one video at a time, oldest first; the next opens as soon as you decide.
+- Publish with the button or **A**. Reject with the button or **R**, then pick a reason (or press **1–9**); a note to the creator is optional. On a phone, swipe right to publish or left to reject.
+- Each decision waits **7 seconds** before it's sent, so **Undo** (or **Z**) cancels it before anything is published, paid or deleted. Deciding on the next video, leaving the tab or closing the page sends it at once.
+- **Child safety** asks for confirmation, is sent at once and can't be undone: it bans the creator and keeps the file for reporting.
+- Other keys: Space play/pause, M sound, ↑/↓ other videos, Esc cancel.
+
 ## Lead moderators
 
 - **Make someone a lead:** Team → shield button on their row (or tick **Lead moderator** when adding them). Remove it with the same button.
