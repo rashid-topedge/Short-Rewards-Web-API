@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { processB2DeleteQueue } from "@/lib/b2Cleanup";
-import { requireAdminSession } from "@/lib/adminCommunity";
+import { requireAdminOrLeadSession } from "@/lib/adminCommunity";
 import { logActivity } from "@/lib/db";
 import { actorOf } from "@/lib/reelPermissions";
 import { REASON_LABELS, approveUpload, getUploadAdmin, isRejectionReason, rejectUpload } from "@/lib/userUploads";
@@ -19,13 +19,13 @@ async function measureSeconds(videoFile: string): Promise<number | null> {
 /**
  * POST /api/admin/user-uploads/:id  { action: "approve" }
  *                                   { action: "reject", reason, note? }
- * Admin only. Approve publishes the video as a reel and, when creator rewards
+ * Admin and lead moderators. Approve publishes the video as a reel and, when creator rewards
  * are on, pays the creator by the video's measured length; reject tells the creator
  * why (reason + optional note) and may add a strike. Child safety bans the
  * creator and keeps the file (restricted) for the reporting procedure.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await requireAdminSession(req);
+  const auth = await requireAdminOrLeadSession(req);
   if (!auth.ok) return auth.response;
   const { session } = auth;
   const { id } = await ctx.params;

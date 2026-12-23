@@ -61,6 +61,7 @@ export default async function AdminLayout({
     ? [
         { label: "Dramas & Series", href: "/admin/dramas", icon: Tv2 },
         { label: "Reels & Shorts", href: "/admin/reels", icon: Video },
+        { label: "Community Uploads", href: "/admin/community", icon: Clapperboard },
         { label: "Payouts & Redemptions", href: "/admin/payouts", icon: CreditCard },
         { label: "Rewards", href: "/admin/rewards", icon: Gift },
         { label: "Creator Rewards", href: "/admin/creator-rewards", icon: BadgeDollarSign },

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { processB2DeleteQueue } from "@/lib/b2Cleanup";
-import { requireAdminSession } from "@/lib/adminCommunity";
+import { requireAdminOrLeadSession } from "@/lib/adminCommunity";
 import { deleteReelAdmin, logActivity } from "@/lib/db";
 import { actorOf } from "@/lib/reelPermissions";
 import { REASON_LABELS, dismissReportsAdmin, isRejectionReason, removePublishedUpload } from "@/lib/userUploads";
@@ -9,10 +9,10 @@ import { REASON_LABELS, dismissReportsAdmin, isRejectionReason, removePublishedU
  * POST /api/admin/content-reports/:reelId
  *   { action: "dismiss" }                     → closes the open reports, video stays
  *   { action: "remove", reason, note? }       → takes a community video down (strike / ban as for rejections)
- * Admin only. Official (non-community) reels are managed on the Reels page.
+ * Admin and lead moderators. Official (non-community) reels are managed on the Reels page.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ reelId: string }> }) {
-  const auth = await requireAdminSession(req);
+  const auth = await requireAdminOrLeadSession(req);
   if (!auth.ok) return auth.response;
   const { session } = auth;
   const reelId = parseInt((await ctx.params).reelId, 10);

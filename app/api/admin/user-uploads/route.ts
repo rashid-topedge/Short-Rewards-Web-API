@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import { requireAdminSession } from "@/lib/adminCommunity";
+import { requireAdminOrLeadSession } from "@/lib/adminCommunity";
 import { REASON_LABELS, REJECTION_REASONS, expireStaleUploads, listUploadsAdmin, uploadsFeatureEnabled, type UploadStatus } from "@/lib/userUploads";
 import { deleteStoredFiles, previewUrls } from "@/lib/userUploadStorage";
 
@@ -7,11 +7,11 @@ const STATUSES = new Set(["pending_review", "approved", "rejected", "removed", "
 
 /**
  * GET /api/admin/user-uploads?status=pending_review|approved|rejected|removed|all&cursor=
- * Admin only. Review queue (oldest first) with playable preview links,
+ * Admin and lead moderators. Review queue (oldest first) with playable preview links,
  * plus the feature switch and the rejection reasons.
  */
 export async function GET(req: NextRequest) {
-  const auth = await requireAdminSession(req);
+  const auth = await requireAdminOrLeadSession(req);
   if (!auth.ok) return auth.response;
   const sp = new URL(req.url).searchParams;
   const statusParam = sp.get("status") || "pending_review";

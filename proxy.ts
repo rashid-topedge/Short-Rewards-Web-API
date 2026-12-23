@@ -8,7 +8,7 @@ import { isCrossSiteRequest } from "@/lib/csrf";
  * Admin console page routing (every API checks the session itself), plus a
  * cross-site (CSRF) check on admin API changes.
  * - No valid session → /admin/login
- * - Moderators → only Reels and Dramas; lead moderators also Rewards, Creator Rewards, Team and Payouts. Anything
+ * - Moderators → only Reels and Dramas; lead moderators also Community Uploads, Rewards, Creator Rewards, Team and Payouts. Anything
  *   else sends them to Reels.
  *
  * This checks the token signature (secret from the database, cached). Disabled
@@ -18,7 +18,7 @@ import { isCrossSiteRequest } from "@/lib/csrf";
 /** Console pages moderators may open. */
 const MODERATOR_PAGES = ["/admin/reels", "/admin/dramas"];
 /** Extra pages for lead moderators. */
-const LEAD_PAGES = ["/admin/rewards", "/admin/creator-rewards", "/admin/team", "/admin/payouts", "/admin/upload-stats"];
+const LEAD_PAGES = ["/admin/community", "/admin/rewards", "/admin/creator-rewards", "/admin/team", "/admin/payouts", "/admin/upload-stats"];
 
 const under = (pathname: string, pages: string[]) => pages.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 

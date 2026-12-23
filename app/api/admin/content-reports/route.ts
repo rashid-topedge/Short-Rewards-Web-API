@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdminSession } from "@/lib/adminCommunity";
+import { requireAdminOrLeadSession } from "@/lib/adminCommunity";
 import { getReel } from "@/lib/db";
 import { getUrlSigner } from "@/lib/b2";
 import { listOpenReportsAdmin } from "@/lib/userUploads";
 
-/** GET /api/admin/content-reports → open reports grouped by video, most reported first (admin only). */
+/** GET /api/admin/content-reports → open reports grouped by video, most reported first (admin and lead moderators). */
 export async function GET(req: NextRequest) {
-  const auth = await requireAdminSession(req);
+  const auth = await requireAdminOrLeadSession(req);
   if (!auth.ok) return auth.response;
   try {
     const items = await listOpenReportsAdmin(100);

@@ -46,7 +46,7 @@ episode, 5 per reel) and the daily limits from Settings.
 
 ## Creator rewards (Admin → Creator Rewards)
 Admin and lead moderators only (moderators can't open the page or its API).
-- App users who opt in as creators upload videos; an admin approves each one on **Community
+- App users who opt in as creators upload videos; the admin or a lead moderator approves each one on **Community
   Uploads**. When creator rewards are **on**, approval pays the creator **once**, by the video's
   length, using the length table on this page (a video pays the first row its length fits in;
   longer than the last row pays the "longer" amount). Ledger type `CREATOR_UPLOAD`.
