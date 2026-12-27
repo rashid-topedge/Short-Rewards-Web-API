@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAuthenticatedAdmin } from "@/lib/auth";
 import { getSystemSettings, updateSystemSettings } from "@/lib/db";
+import { mediaBaseProblem } from "@/lib/mediaUrl";
 
 export async function GET(req: NextRequest) {
   if (!(await isAuthenticatedAdmin(req))) {
@@ -18,6 +19,17 @@ export async function PUT(req: NextRequest) {
 
   try {
     const body = await req.json();
+    const current = await getSystemSettings();
+    for (const [key, label] of [
+      ["b2DramasPublicUrl", "Dramas pull zone"],
+      ["b2ReelsPublicUrl", "Reels pull zone"],
+      ["s3PublicUrl", "Default pull zone"],
+    ] as const) {
+      const value = body[key];
+      if (typeof value !== "string" || value.trim() === (current[key] ?? "")) continue;
+      const problem = mediaBaseProblem(value);
+      if (problem) return NextResponse.json({ error: `${label} ${problem}.` }, { status: 400 });
+    }
     const updated = await updateSystemSettings({
       coinToPkrRate: body.coinToPkrRate !== undefined ? Number(body.coinToPkrRate) : undefined,
       minRedeemCoins: body.minRedeemCoins !== undefined ? Number(body.minRedeemCoins) : undefined,

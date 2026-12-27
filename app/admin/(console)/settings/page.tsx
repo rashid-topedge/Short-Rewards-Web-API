@@ -19,6 +19,7 @@ import {
   Server,
 } from "lucide-react";
 import StorageCleanupCard from "@/components/admin/StorageCleanupCard";
+import MediaLinksCard from "@/components/admin/MediaLinksCard";
 
 interface SettingsData {
   coinToPkrRate: number;
@@ -85,6 +86,7 @@ export default function AdminSettingsPage() {
     b2PayoutsPublicUrl: "",
   });
 
+  const [savedCount, setSavedCount] = useState(0);
   const [showKeys, setShowKeys] = useState<{ [key: string]: boolean }>({});
   const [testResults, setTestResults] = useState<{ [key: string]: TestResult }>({});
 
@@ -210,8 +212,10 @@ export default function AdminSettingsPage() {
       });
 
       if (!res.ok) {
-        throw new Error("Failed to save settings to database");
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to save settings to database");
       }
+      setSavedCount((n) => n + 1);
 
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 4000);
@@ -361,15 +365,15 @@ export default function AdminSettingsPage() {
             </div>
 
             <div className="space-y-1">
-              <label className="font-semibold text-neutral-300">Public Download / CDN URL</label>
+              <label className="font-semibold text-neutral-300">Pull zone (CDN) URL</label>
               <input
                 type="url"
                 value={form.b2DramasPublicUrl || ""}
                 onChange={(e) => setForm({ ...form, b2DramasPublicUrl: e.target.value })}
-                placeholder="https://f004.backblazeb2.com/file/your-bucket"
+                placeholder="https://your-zone.b-cdn.net"
                 className="w-full px-3 py-2 rounded-xl bg-[#141b2b] border border-[#232f46] text-white focus:outline-none focus:border-rose-500 font-mono text-[11px]"
               />
-              <p className="text-[10px] text-neutral-500">Leave blank to use default Backblaze download URL.</p>
+              <p className="text-[10px] text-neutral-500">Leave blank to use the default pull zone below.</p>
             </div>
           </div>
         </div>
@@ -456,15 +460,15 @@ export default function AdminSettingsPage() {
             </div>
 
             <div className="space-y-1">
-              <label className="font-semibold text-neutral-300">Public Download / CDN URL</label>
+              <label className="font-semibold text-neutral-300">Pull zone (CDN) URL</label>
               <input
                 type="url"
                 value={form.b2ReelsPublicUrl || ""}
                 onChange={(e) => setForm({ ...form, b2ReelsPublicUrl: e.target.value })}
-                placeholder="https://f004.backblazeb2.com/file/your-reels-bucket"
+                placeholder="https://your-zone.b-cdn.net"
                 className="w-full px-3 py-2 rounded-xl bg-[#141b2b] border border-[#232f46] text-white focus:outline-none focus:border-purple-500 font-mono text-[11px]"
               />
-              <p className="text-[10px] text-neutral-500">Leave blank to use default Backblaze download URL.</p>
+              <p className="text-[10px] text-neutral-500">Leave blank to use the default pull zone below.</p>
             </div>
           </div>
         </div>
@@ -550,17 +554,7 @@ export default function AdminSettingsPage() {
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="font-semibold text-neutral-300">Public Download / CDN URL</label>
-              <input
-                type="url"
-                value={form.b2PayoutsPublicUrl || ""}
-                onChange={(e) => setForm({ ...form, b2PayoutsPublicUrl: e.target.value })}
-                placeholder="https://f004.backblazeb2.com/file/your-payouts-bucket"
-                className="w-full px-3 py-2 rounded-xl bg-[#141b2b] border border-[#232f46] text-white focus:outline-none focus:border-emerald-500 font-mono text-[11px]"
-              />
-              <p className="text-[10px] text-neutral-500">Leave blank to use default Backblaze download URL.</p>
-            </div>
+            <p className="text-[11px] text-neutral-400">Receipts always open through private, signed Backblaze links, never a pull zone.</p>
           </div>
         </div>
       </div>
@@ -601,12 +595,12 @@ export default function AdminSettingsPage() {
             </div>
 
             <div className="space-y-1">
-              <label className="font-semibold text-neutral-300">Default Public URL Base</label>
+              <label className="font-semibold text-neutral-300">Default pull zone (CDN) URL</label>
               <input
                 type="url"
                 value={form.s3PublicUrl || ""}
                 onChange={(e) => setForm({ ...form, s3PublicUrl: e.target.value })}
-                placeholder="https://f004.backblazeb2.com/file/my-bucket"
+                placeholder="https://your-zone.b-cdn.net"
                 className="w-full px-3 py-2 rounded-xl bg-[#141b2b] border border-[#232f46] text-white focus:outline-none focus:border-cyan-500 font-mono text-[11px]"
               />
             </div>
@@ -692,6 +686,8 @@ export default function AdminSettingsPage() {
           </div>
         </div>
       </div>
+
+      <MediaLinksCard refreshKey={savedCount} />
 
       <StorageCleanupCard />
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { processB2DeleteQueue } from "@/lib/b2Cleanup";
 import { requireStaff } from "@/lib/auth";
+import { toStoredUrl } from "@/lib/b2";
 import { listEpisodes, logActivity, saveEpisodeAdmin } from "@/lib/db";
 import { dramaForChange, dramaOwnerNote } from "@/lib/dramaAccess";
 import { withEpisodePreviews } from "@/lib/dramaMedia";
@@ -37,7 +38,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     if (!access.ok) return access.response;
     const body = await req.json();
     const ep = Number(body?.ep);
-    const url = typeof body?.url === "string" ? body.url.trim() : "";
+    const url = typeof body?.url === "string" ? await toStoredUrl("dramas", body.url.trim() as string) : "";
 
     if (!Number.isInteger(ep) || ep <= 0 || ep > 100000 || !url) {
       return NextResponse.json({ error: "Valid episode number and URL are required" }, { status: 400 });
@@ -55,7 +56,7 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     const episodes = await saveEpisodeAdmin(id, ep, {
       url,
       title: body?.title === undefined ? undefined : typeof body.title === "string" ? body.title : null,
-      thumbnailUrl: body?.thumbnailUrl === undefined ? undefined : typeof body.thumbnailUrl === "string" ? body.thumbnailUrl : null,
+      thumbnailUrl: body?.thumbnailUrl === undefined ? undefined : typeof body.thumbnailUrl === "string" ? await toStoredUrl("dramas", body.thumbnailUrl as string) : null,
       durationSeconds: body?.durationSeconds === undefined ? undefined : Number.isFinite(duration) ? duration : null,
       isPublished: body?.isPublished === undefined ? undefined : Boolean(body.isPublished),
       createdBy: { id: session.actorId, name: session.displayName },

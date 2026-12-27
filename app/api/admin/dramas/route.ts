@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaff } from "@/lib/auth";
+import { toStoredUrl } from "@/lib/b2";
 import { listDramasAdmin, createDramaAdmin, dramaStorageFolderInUse, logActivity } from "@/lib/db";
 import { dramaPermissions, validNewDramaFolder } from "@/lib/dramaAccess";
 import { withCoverPreviews } from "@/lib/dramaMedia";
@@ -58,7 +59,7 @@ export async function POST(req: NextRequest) {
     const drama = await createDramaAdmin({
       title: body.title,
       slug: body.slug,
-      cover: body.cover,
+      cover: await toStoredUrl("dramas", body.cover),
       synopsis: body.synopsis,
       tags: Array.isArray(body.tags) ? body.tags : typeof body.tags === "string" ? body.tags.split(",").map((t: string) => t.trim()).filter(Boolean) : [],
       playCount: isAdmin ? Number(body.playCount) || 0 : 0,

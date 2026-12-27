@@ -9,12 +9,13 @@ import {
 } from "@/lib/db";
 import {
   b2DeleteFile,
-  b2FileNameFromUrl,
   b2ListFiles,
   describeB2Error,
   getB2ConfigForFolder,
+  knownMediaBases,
   resolveOwnedFileName,
 } from "@/lib/b2";
+import { parseMediaUrl } from "@/lib/mediaUrl";
 
 /**
  * Background removal of Backblaze files that no reel / episode / drama uses any
@@ -82,10 +83,11 @@ export type OrphanScanResult = {
 export async function scanOrphanedFiles(minAgeHours = 24): Promise<OrphanScanResult> {
   const cutoff = Date.now() - minAgeHours * 60 * 60 * 1000;
   const used = new Set<string>();
+  // By file name, whichever pull zone (current or earlier) a link was saved with.
+  const bases = await knownMediaBases();
   for (const url of await listReferencedMediaUrls()) {
-    used.add(url.split("?")[0]);
-    const name = b2FileNameFromUrl(url);
-    if (name) used.add(`name:${decodeURIComponent(name)}`);
+    const file = parseMediaUrl(url, bases);
+    if (file) used.add(file.fileName);
   }
 
   const result: OrphanScanResult = { folders: [], orphanFileNames: { reels: [], dramas: [] } };
@@ -104,9 +106,7 @@ export async function scanOrphanedFiles(minAgeHours = 24): Promise<OrphanScanRes
     }
     const orphans = files.filter((f) => {
       if (f.uploadedAt > cutoff) return false;
-      if (used.has(`name:${f.fileName}`)) return false;
-      if (config.publicUrl && used.has(`${config.publicUrl.replace(/\/$/, "")}/${f.fileName}`)) return false;
-      return true;
+      return !used.has(f.fileName);
     });
     result.orphanFileNames[folderType] = orphans.map((f) => f.fileName);
     result.folders.push({

@@ -1026,6 +1026,15 @@ export async function getSystemSettings(): Promise<SystemSettings> {
   return value;
 }
 
+function parseUrlList(raw: string | undefined): string[] {
+  try {
+    const list = JSON.parse(raw || "[]");
+    return Array.isArray(list) ? list.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 async function loadSystemSettings(): Promise<SystemSettings> {
   const db = await getDb();
   const rows = await db.all(
@@ -1061,6 +1070,7 @@ async function loadSystemSettings(): Promise<SystemSettings> {
     b2PayoutsAppKey: map.get("b2_payouts_app_key") || undefined,
     b2PayoutsBucketId: map.get("b2_payouts_bucket_id") || undefined,
     b2PayoutsPublicUrl: map.get("b2_payouts_public_url") || undefined,
+    pastPublicUrls: parseUrlList(map.get("past_public_urls")),
   };
 }
 
@@ -1343,6 +1353,19 @@ export async function updateSystemSettings(updates: Partial<SystemSettings>): Pr
     b2_payouts_bucket_id: updates.b2PayoutsBucketId !== undefined ? updates.b2PayoutsBucketId.trim() : undefined,
     b2_payouts_public_url: updates.b2PayoutsPublicUrl !== undefined ? updates.b2PayoutsPublicUrl.trim() : undefined,
   };
+
+  // Remember a CDN address that is being replaced: links saved with it must stay recognisable.
+  const before = await loadSystemSettings();
+  const past = new Set(before.pastPublicUrls);
+  for (const [old, next] of [
+    [before.s3PublicUrl, updates.s3PublicUrl],
+    [before.b2DramasPublicUrl, updates.b2DramasPublicUrl],
+    [before.b2ReelsPublicUrl, updates.b2ReelsPublicUrl],
+    [before.b2PayoutsPublicUrl, updates.b2PayoutsPublicUrl],
+  ]) {
+    if (old && next !== undefined && next.trim() !== old) past.add(old);
+  }
+  if (past.size > (before.pastPublicUrls?.length ?? 0)) fieldMap.past_public_urls = JSON.stringify([...past]);
 
   for (const [key, val] of Object.entries(fieldMap)) {
     if (val !== undefined) {
@@ -4999,6 +5022,44 @@ export async function getB2DeleteQueueStats(): Promise<{ pending: number; failin
      FROM b2_delete_queue`
   )) as { pending: number; failing: number | null; last_error: string | null };
   return { pending: row.pending, failing: row.failing ?? 0, lastError: row.last_error };
+}
+
+const STORED_MEDIA_COLUMNS = [
+  { table: "reels", column: "video_url", folder: "reels" },
+  { table: "reels", column: "thumbnail_url", folder: "reels" },
+  { table: "episodes", column: "url", folder: "dramas" },
+  { table: "episodes", column: "thumbnail_url", folder: "dramas" },
+  { table: "dramas", column: "cover", folder: "dramas" },
+  { table: "redemption_requests", column: "receipt_url", folder: "payouts" },
+] as const;
+
+export type StoredMediaColumn = (typeof STORED_MEDIA_COLUMNS)[number];
+
+/** Every stored web link with the column it's in (for converting old pull zone links). */
+export async function listStoredMediaUrls(): Promise<{ column: StoredMediaColumn; urls: string[] }[]> {
+  const db = await getDb();
+  const results = await db.batch(
+    STORED_MEDIA_COLUMNS.map((c) => ({ sql: `SELECT ${c.column} AS u FROM ${c.table} WHERE ${c.column} LIKE 'http%'` })),
+    "read"
+  );
+  return STORED_MEDIA_COLUMNS.map((column, i) => ({ column, urls: results[i].map((r) => String((r as { u: string }).u)) }));
+}
+
+/** Replaces the start of every link in a column. Changes nothing else about the rows. */
+export async function replaceStoredUrlPrefix(c: StoredMediaColumn, from: string, to: string): Promise<number> {
+  const db = await getDb();
+  const res = await db.run(
+    `UPDATE ${c.table} SET ${c.column} = ?1 || substr(${c.column}, length(?2) + 1)
+     WHERE substr(${c.column}, 1, length(?2)) = ?2 AND instr(${c.column}, '?') = 0 AND instr(${c.column}, '%') = 0`,
+    [to, from]
+  );
+  return res.changes;
+}
+
+/** Replaces one exact link in a column. */
+export async function replaceStoredUrl(c: StoredMediaColumn, from: string, to: string): Promise<number> {
+  const db = await getDb();
+  return (await db.run(`UPDATE ${c.table} SET ${c.column} = ? WHERE ${c.column} = ?`, [to, from])).changes;
 }
 
 /** Every media URL still in use (for the orphan scan). One round trip. */

@@ -495,13 +495,20 @@ export async function abandonUpload(userId: string, id: string): Promise<string[
   return [row.video_file, row.thumb_file].filter((f): f is string => Boolean(f));
 }
 
-export async function listMyUploads(userId: string, limit = 50): Promise<MyUpload[]> {
+/** [listMyUploads] plus the stored thumbnail's file name (null when there's none to show). */
+export type MyUploadWithThumb = MyUpload & { thumbFile: string | null };
+
+export async function listMyUploads(userId: string, limit = 50): Promise<MyUploadWithThumb[]> {
   const db = await getDb();
   const rows = (await db.all(
     `SELECT * FROM user_uploads WHERE user_id = ? AND status != 'withdrawn' ORDER BY created_at DESC LIMIT ?`,
     [userId, Math.max(1, Math.min(limit, 100))]
   )) as UploadRow[];
-  return rows.map(toMyUpload);
+  // Files of rejected / removed uploads are deleted, so only these have a thumbnail.
+  return rows.map((r) => ({
+    ...toMyUpload(r),
+    thumbFile: r.thumb_file && (r.status === "pending_review" || r.status === "approved") ? r.thumb_file : null,
+  }));
 }
 
 /**

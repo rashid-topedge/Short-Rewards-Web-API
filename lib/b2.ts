@@ -2,16 +2,17 @@ import B2, { B2Bucket } from "backblaze-b2";
 import { getSystemSettings } from "@/lib/db";
 import fs from "fs";
 import path from "path";
+import { backblazeUrl, cdnUrl, cleanBase, folderOfFile, isBackblazeHost, parseMediaUrl } from "@/lib/mediaUrl";
 
 export type FolderType = "dramas" | "reels" | "payouts";
 
+/** Pull zone used while none is set on Settings or in the environment. */
 export const DEFAULT_MEDIA_CDN_URL = "https://b2-zone-0.b-cdn.net/";
 
 export interface B2Config {
   keyId: string;
   applicationKey: string;
   bucketId: string;
-  publicUrl: string;
   endpoint: string;
 }
 
@@ -24,6 +25,8 @@ interface CachedClient {
   accountId?: string;
   s3ApiUrl?: string;
   capabilities?: string[];
+  /** Set when the key only works for one bucket. */
+  allowedBucket?: { id: string; name: string } | null;
 }
 
 // In-memory cache for authorized B2 clients (auth tokens last 24h)
@@ -39,30 +42,25 @@ export async function getB2ConfigForFolder(folderType: FolderType): Promise<B2Co
   let keyId = "";
   let applicationKey = "";
   let bucketId = "";
-  let publicUrl = "";
   const endpoint = settings.s3Endpoint || process.env.B2_ENDPOINT || "s3.us-west-004.backblazeb2.com";
 
   if (folderType === "dramas") {
     keyId = settings.b2DramasKeyId || settings.s3AccessKey || process.env.B2_DRAMAS_KEY_ID || process.env.B2_KEY_ID || "";
     applicationKey = settings.b2DramasAppKey || settings.s3SecretKey || process.env.B2_DRAMAS_APP_KEY || process.env.B2_APPLICATION_KEY || "";
     bucketId = settings.b2DramasBucketId || settings.s3Bucket || process.env.B2_DRAMAS_BUCKET_ID || process.env.B2_BUCKET_ID || "";
-    publicUrl = settings.b2DramasPublicUrl || settings.s3PublicUrl || process.env.B2_DRAMAS_PUBLIC_URL || process.env.B2_PUBLIC_URL || DEFAULT_MEDIA_CDN_URL;
   } else if (folderType === "reels") {
     keyId = settings.b2ReelsKeyId || settings.s3AccessKey || process.env.B2_REELS_KEY_ID || process.env.B2_KEY_ID || "";
     applicationKey = settings.b2ReelsAppKey || settings.s3SecretKey || process.env.B2_REELS_APP_KEY || process.env.B2_APPLICATION_KEY || "";
     bucketId = settings.b2ReelsBucketId || settings.s3Bucket || process.env.B2_REELS_BUCKET_ID || process.env.B2_BUCKET_ID || "";
-    publicUrl = settings.b2ReelsPublicUrl || settings.s3PublicUrl || process.env.B2_REELS_PUBLIC_URL || process.env.B2_PUBLIC_URL || DEFAULT_MEDIA_CDN_URL;
   } else if (folderType === "payouts") {
     keyId = settings.b2PayoutsKeyId || settings.s3AccessKey || process.env.B2_PAYOUTS_KEY_ID || process.env.B2_KEY_ID || "";
     applicationKey = settings.b2PayoutsAppKey || settings.s3SecretKey || process.env.B2_PAYOUTS_APP_KEY || process.env.B2_APPLICATION_KEY || "";
     bucketId = settings.b2PayoutsBucketId || settings.s3Bucket || process.env.B2_PAYOUTS_BUCKET_ID || process.env.B2_BUCKET_ID || "";
-    publicUrl = settings.b2PayoutsPublicUrl || settings.s3PublicUrl || process.env.B2_PAYOUTS_PUBLIC_URL || process.env.B2_PUBLIC_URL || "";
   }
 
   keyId = keyId.trim();
   applicationKey = applicationKey.trim();
   bucketId = bucketId.trim();
-  publicUrl = publicUrl.trim();
 
   if (keyId && applicationKey && bucketId) {
     return {
@@ -70,7 +68,6 @@ export async function getB2ConfigForFolder(folderType: FolderType): Promise<B2Co
       applicationKey,
       // The general S3 settings hold the bucket NAME; B2's own API needs the ID.
       bucketId: await resolveBucketId(keyId, applicationKey, bucketId),
-      publicUrl,
       endpoint,
     };
   }
@@ -162,6 +159,10 @@ export async function getB2Client(keyId: string, applicationKey: string): Promis
     accountId: authRes.data.accountId,
     s3ApiUrl: authRes.data.s3ApiUrl,
     capabilities: authRes.data.allowed?.capabilities,
+    allowedBucket:
+      authRes.data.allowed?.bucketId && authRes.data.allowed.bucketName
+        ? { id: authRes.data.allowed.bucketId, name: authRes.data.allowed.bucketName }
+        : null,
   });
 
   return { client, downloadUrl };
@@ -299,20 +300,67 @@ export async function resolveBucketName(client: B2, bucketId: string): Promise<s
   return (await getBucketInfo(client, bucketId)).bucketName;
 }
 
-export function buildPublicUrl(config: B2Config, b2FileName: string, downloadUrl?: string, bucketName?: string): string {
-  if (config.publicUrl) {
-    const cleanBase = config.publicUrl.replace(/\/$/, "");
-    return `${cleanBase}/${b2FileName}`;
-  }
+/** The bucket's name for links; from the key itself when the bucket can't be looked up. */
+async function requireBucketName(client: B2, config: B2Config): Promise<string> {
+  const name =
+    (await resolveBucketName(client, config.bucketId)) ??
+    [...clientCache.values()].find((c) => c.client === client && c.allowedBucket?.id === config.bucketId)?.allowedBucket?.name;
+  // A made-up link would be saved in the database and never open.
+  if (!name) throw new Error(`Couldn't look up the name of Backblaze bucket ${config.bucketId}.`);
+  return name;
+}
 
-  if (downloadUrl) {
-    const cleanBase = downloadUrl.replace(/\/$/, "");
-    const bucket = bucketName || config.bucketId;
-    return `${cleanBase}/file/${bucket}/${b2FileName}`;
-  }
+/** The pull zone (CDN address) links go out with, from Settings, else the environment, else the default. */
+export async function getMediaCdnBase(folderType: "dramas" | "reels"): Promise<string> {
+  const settings = await getSystemSettings();
+  const own = folderType === "dramas" ? settings.b2DramasPublicUrl : settings.b2ReelsPublicUrl;
+  const env = folderType === "dramas" ? process.env.B2_DRAMAS_PUBLIC_URL : process.env.B2_REELS_PUBLIC_URL;
+  return cleanBase(own || settings.s3PublicUrl || env || process.env.B2_PUBLIC_URL || DEFAULT_MEDIA_CDN_URL);
+}
 
-  const bucket = bucketName || config.bucketId;
-  return `https://${config.endpoint}/file/${bucket}/${b2FileName}`;
+/** Every CDN address links may have been saved with: the ones in use, the default and earlier ones. */
+export async function knownMediaBases(): Promise<string[]> {
+  const settings = await getSystemSettings();
+  return [
+    settings.b2DramasPublicUrl,
+    settings.b2ReelsPublicUrl,
+    settings.b2PayoutsPublicUrl,
+    settings.s3PublicUrl,
+    process.env.B2_DRAMAS_PUBLIC_URL,
+    process.env.B2_REELS_PUBLIC_URL,
+    process.env.B2_PAYOUTS_PUBLIC_URL,
+    process.env.B2_PUBLIC_URL,
+    DEFAULT_MEDIA_CDN_URL,
+    ...(settings.pastPublicUrls ?? []),
+  ].filter((v): v is string => Boolean(v?.trim()));
+}
+
+/**
+ * Turns any link to one of our files (pull zone, S3 or Backblaze form, signed
+ * or not) into the plain Backblaze link the database stores. External links,
+ * other buckets and local files come back unchanged.
+ */
+export async function getStoredUrlConverter(folderType: FolderType): Promise<(url: string) => string> {
+  const config = await getB2ConfigForFolder(folderType);
+  if (!config) return (url) => url.trim();
+  const { client, downloadUrl } = await getB2Client(config.keyId, config.applicationKey);
+  const [bucketName, bases] = await Promise.all([requireBucketName(client, config), knownMediaBases()]);
+  return (url) => {
+    const file = parseMediaUrl(url, bases);
+    if (!file || (file.bucket !== null && file.bucket !== bucketName && file.bucket !== config.bucketId)) return url.trim();
+    return backblazeUrl(downloadUrl, bucketName, file.fileName);
+  };
+}
+
+/** One link, before saving it. If Backblaze can't be reached the link is kept as sent (it still works). */
+export async function toStoredUrl<T extends string | null | undefined>(folderType: FolderType, url: T): Promise<T> {
+  if (!url || !/^https?:\/\//i.test(url.trim())) return url;
+  try {
+    return (await getStoredUrlConverter(folderType))(url) as T;
+  } catch (err) {
+    console.error(`Couldn't work out the Backblaze link for a ${folderType} file:`, describeB2Error(err));
+    return url;
+  }
 }
 
 const B2_MIN_PART_SIZE = 5 * 1024 * 1024; // 5MB minimum per part for B2 Large Files
@@ -335,7 +383,7 @@ export async function uploadBufferToB2(options: {
   }
 
   const { client, downloadUrl } = await getB2Client(config.keyId, config.applicationKey);
-  const bucketName = await resolveBucketName(client, config.bucketId);
+  const bucketName = await requireBucketName(client, config);
   const fileSize = buffer.length;
 
   // Single file upload for files <= 5MB
@@ -351,9 +399,8 @@ export async function uploadBufferToB2(options: {
       mime: mimeType || "application/octet-stream",
     });
 
-    const publicUrl = buildPublicUrl(config, b2FileName, downloadUrl, bucketName || undefined);
     return {
-      url: publicUrl,
+      url: backblazeUrl(downloadUrl, bucketName, b2FileName),
       fileId: res.data.fileId,
       storage: "b2",
     };
@@ -398,9 +445,8 @@ export async function uploadBufferToB2(options: {
       partSha1Array,
     });
 
-    const publicUrl = buildPublicUrl(config, b2FileName, downloadUrl, bucketName || undefined);
     return {
-      url: publicUrl,
+      url: backblazeUrl(downloadUrl, bucketName, b2FileName),
       fileId,
       storage: "b2",
     };
@@ -486,18 +532,6 @@ async function getDownloadToken(client: B2, bucketId: string, prefix: string): P
   return token;
 }
 
-/** Extracts the B2 file name from a stored URL (".../file/<bucket>/<name>" or "<publicUrl>/<name>"). */
-export function b2FileNameFromUrl(url: string, publicUrl?: string): string | null {
-  const clean = url.split("?")[0];
-  const match = clean.match(/\/file\/[^/]+\/(.+)$/);
-  if (match) return match[1];
-  if (publicUrl) {
-    const base = publicUrl.replace(/\/$/, "") + "/";
-    if (clean.startsWith(base)) return clean.slice(base.length);
-  }
-  return null;
-}
-
 /** Token scope for a file: its top-level folder ("reels/"), or the file itself if at bucket root. */
 function tokenPrefixFor(fileName: string): string {
   const slash = fileName.indexOf("/");
@@ -505,191 +539,75 @@ function tokenPrefixFor(fileName: string): string {
 }
 
 /**
- * Returns a function that turns stored video URLs into playable URLs.
- * Public buckets are returned as-is; private buckets get a download token
- * scoped to the file's top-level folder (never the whole bucket).
+ * Returns a function that turns stored links into links that open.
+ *
+ * - Dramas and reels: the pull zone set on Settings (or, when that address is a
+ *   Backblaze one, a signed Backblaze link).
+ * - Payout receipts: always a signed Backblaze link, never the CDN, because a
+ *   pull zone would serve them to anyone who has the address.
+ *
  * Pass the URLs you will sign so all B2 calls (normally none on a warm
  * instance, thanks to caching) happen up front; the returned function is sync.
+ * Links that aren't ours come back unchanged.
  */
-
-
 export async function getUrlSigner(
   folderType: FolderType,
   urls: string[],
   options: { scope?: "folder" | "file" } = {}
 ): Promise<(url: string) => string> {
+  const bases = await knownMediaBases();
+  if (folderType === "payouts") return signBackblazeUrls(folderType, urls, bases, options.scope);
 
-  const prefixFor =
-    options.scope === "file"
-      ? (name: string) => name
-      : tokenPrefixFor;
+  const zones = { dramas: await getMediaCdnBase("dramas"), reels: await getMediaCdnBase("reels") };
+  const direct = isBackblazeHost(zones[folderType]) ? await signBackblazeUrls(folderType, urls, bases, options.scope) : null;
+  return (url: string) => {
+    const file = url ? parseMediaUrl(url, bases) : null;
+    if (!file) return url;
+    // A drama can show reels as its episodes, so the file's own folder decides the zone.
+    const zone = zones[folderOfFile(file.fileName) ?? folderType];
+    if (isBackblazeHost(zone)) return direct ? direct(url) : url;
+    return cdnUrl(zone, file.fileName);
+  };
+}
 
+/** Links straight to Backblaze; private buckets get a download token scoped to the file's top folder (or the file). */
+async function signBackblazeUrls(
+  folderType: FolderType,
+  urls: string[],
+  bases: string[],
+  scope: "folder" | "file" = "folder"
+): Promise<(url: string) => string> {
   const identity = (url: string) => url;
-
   const config = await getB2ConfigForFolder(folderType);
-
-  // PUBLIC CDN BRANCH: DRAMAS / REELS
-  if (folderType === "dramas" || folderType === "reels") {
-
-    let publicUrl = config?.publicUrl;
-
-    if (!publicUrl) {
-      const settings = await getSystemSettings();
-
-      publicUrl =
-        folderType === "dramas"
-          ? settings.b2DramasPublicUrl ||
-            settings.s3PublicUrl ||
-            process.env.B2_DRAMAS_PUBLIC_URL ||
-            process.env.B2_PUBLIC_URL ||
-            DEFAULT_MEDIA_CDN_URL
-          : settings.b2ReelsPublicUrl ||
-            settings.s3PublicUrl ||
-            process.env.B2_REELS_PUBLIC_URL ||
-            process.env.B2_PUBLIC_URL ||
-            DEFAULT_MEDIA_CDN_URL;
-    }
-
-    const cdnBase = publicUrl.trim().replace(/\/+$/, "");
-
-    const normalizeUrl = (url: string): string => {
-      if (!url) return url;
-
-      try {
-        const parsed = new URL(url);
-
-        let fileName: string | null = null;
-
-        // Old Backblaze B2 URL
-        if (
-          parsed.hostname === "f005.backblazeb2.com" &&
-          parsed.pathname.startsWith("/file/drama-bucket/")
-        ) {
-          fileName = decodeURIComponent(
-            parsed.pathname.replace("/file/drama-bucket/", "")
-          );
-        }
-
-        // Old Bunny Pull Zone
-        else if (
-          parsed.hostname === "b2-pull-zone.b-cdn.net"
-        ) {
-          fileName = decodeURIComponent(
-            parsed.pathname.replace(/^\/+/, "")
-          );
-        }
-
-        // New Bunny Pull Zone
-        else if (
-          parsed.hostname === "b2-zone-0.b-cdn.net"
-        ) {
-          fileName = decodeURIComponent(
-            parsed.pathname.replace(/^\/+/, "")
-          );
-        }
-
-        // Other supported CDN URLs
-        else {
-          fileName = b2FileNameFromUrl(url, cdnBase);
-        }
-
-        if (!fileName) return url;
-
-        // Prevent invalid paths
-        if (
-          fileName.startsWith("/") ||
-          fileName.split("/").some(
-            (part) => part === "." || part === ".."
-          )
-        ) {
-          return url;
-        }
-
-        return `${cdnBase}/${fileName}`;
-
-      } catch {
-        return url;
-      }
-    };
-
-    return normalizeUrl;
-  }
-
-  // NO CONFIGURATION
   if (!config) return identity;
+  const prefixFor = scope === "file" ? (name: string) => name : tokenPrefixFor;
 
-  // PRIVATE B2 SIGNING BRANCH
   try {
-    const { client, downloadUrl } = await getB2Client(
-      config.keyId,
-      config.applicationKey
-    );
-
-    const { bucketName, bucketType } = await getBucketInfo(
-      client,
-      config.bucketId
-    );
-
-    if (bucketType === "allPublic") return identity;
-
-    const prefixes = new Set<string>();
-
-    for (const url of urls) {
-      const fileName = url
-        ? b2FileNameFromUrl(url, config.publicUrl)
-        : null;
-
-      if (fileName) {
-        prefixes.add(prefixFor(fileName));
-      }
-    }
+    const { client, downloadUrl } = await getB2Client(config.keyId, config.applicationKey);
+    const bucketName = await requireBucketName(client, config);
+    const { bucketType } = await getBucketInfo(client, config.bucketId);
+    const fileNameOf = (url: string) => {
+      const file = url ? parseMediaUrl(url, bases) : null;
+      return file && (file.bucket === null || file.bucket === bucketName || file.bucket === config.bucketId) ? file.fileName : null;
+    };
 
     const tokens = new Map<string, string | null>();
-
-    await Promise.all(
-      [...prefixes].map(async (prefix) => {
-        tokens.set(
-          prefix,
-          await getDownloadToken(client, config.bucketId, prefix)
-        );
-      })
-    );
-
+    if (bucketType !== "allPublic") {
+      const prefixes = new Set(urls.map(fileNameOf).filter((n): n is string => n !== null).map(prefixFor));
+      await Promise.all([...prefixes].map(async (p) => tokens.set(p, await getDownloadToken(client, config.bucketId, p))));
+    }
     return (url: string) => {
-      if (!url) return url;
-
-      const fileName = b2FileNameFromUrl(
-        url,
-        config.publicUrl
-      );
-
-      if (!fileName) return url;
-
-      const token = tokens.get(prefixFor(fileName));
-
-      const base = buildPublicUrl(
-        config,
-        fileName,
-        downloadUrl,
-        bucketName || undefined
-      );
-
-      return token
-        ? `${base}?Authorization=${encodeURIComponent(token)}`
-        : base;
+      const name = fileNameOf(url);
+      if (!name) return url;
+      const link = cdnUrl(`${cleanBase(downloadUrl)}/file/${bucketName}`, name);
+      const token = tokens.get(prefixFor(name));
+      return token ? `${link}?Authorization=${encodeURIComponent(token)}` : link;
     };
-
   } catch (err) {
-    console.error(
-      `Failed to prepare B2 URL signer for ${folderType}:`,
-      err
-    );
-
+    console.error(`Failed to prepare B2 URL signer for ${folderType}:`, err);
     return identity;
   }
 }
-
-
 
 // ==========================================
 // STREAMED LARGE-FILE UPLOADS (one chunk = one B2 part)
@@ -738,11 +656,10 @@ export async function b2CancelLargeFile(folderType: FolderType, fileId: string):
   await client.cancelLargeFile({ fileId });
 }
 
-/** Public (unsigned) URL for a file, as stored in the database. */
+/** The file's plain Backblaze link, as stored in the database. */
 export async function b2PublicUrl(folderType: FolderType, b2FileName: string): Promise<string> {
   const { config, client, downloadUrl } = await requireConfig(folderType);
-  const bucketName = await resolveBucketName(client, config.bucketId);
-  return buildPublicUrl(config, b2FileName, downloadUrl, bucketName || undefined);
+  return backblazeUrl(downloadUrl, await requireBucketName(client, config), b2FileName);
 }
 
 /** True if a file with exactly this name exists in the folder's bucket. */
@@ -764,21 +681,13 @@ export async function b2FileExists(folderType: FolderType, b2FileName: string): 
 export async function resolveOwnedFileName(folderType: FolderType, url: string): Promise<string | null> {
   const config = await getB2ConfigForFolder(folderType);
   if (!config) return null;
-  const clean = url.split("?")[0];
-
-  const m = clean.match(/\/file\/([^/]+)\/(.+)$/);
-  if (m) {
+  const file = parseMediaUrl(url, await knownMediaBases());
+  if (!file) return null;
+  if (file.bucket !== null && file.bucket !== config.bucketId) {
     const { client } = await getB2Client(config.keyId, config.applicationKey);
-    const { bucketName } = await getBucketInfo(client, config.bucketId);
-    const urlBucket = m[1];
-    if (urlBucket !== bucketName && urlBucket !== config.bucketId) return null;
-    return decodeURIComponent(m[2]);
+    if (file.bucket !== (await requireBucketName(client, config))) return null;
   }
-  if (config.publicUrl) {
-    const base = config.publicUrl.replace(/\/$/, "") + "/";
-    if (clean.startsWith(base)) return decodeURIComponent(clean.slice(base.length));
-  }
-  return null;
+  return file.fileName;
 }
 
 /** Deletes every stored version of a file. Returns how many versions were removed (0 = already gone). */

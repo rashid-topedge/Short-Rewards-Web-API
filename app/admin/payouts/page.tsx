@@ -634,10 +634,10 @@ export default function AdminPayoutsPage() {
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] text-neutral-400">Public CDN URL Prefix</label>
+                    <label className="text-[11px] text-neutral-400">Default pull zone (CDN) for videos</label>
                     <input
                       type="text"
-                      placeholder="https://cdn.dramflix.com"
+                      placeholder="https://your-zone.b-cdn.net"
                       value={settingsForm.s3PublicUrl}
                       onChange={(e) => setSettingsForm({ ...settingsForm, s3PublicUrl: e.target.value })}
                       className="w-full bg-[#161c28] border border-[#222c3f] rounded-xl px-3 py-1.5 text-xs text-white font-mono"

@@ -294,6 +294,8 @@ export type SystemSettings = {
   b2PayoutsAppKey?: string;
   b2PayoutsBucketId?: string;
   b2PayoutsPublicUrl?: string;
+  /** CDN addresses used before (kept so links saved with them are still recognised). Read-only. */
+  pastPublicUrls?: string[];
 };
 
 export type AdminDashboardStats = {

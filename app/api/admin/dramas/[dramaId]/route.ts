@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { processB2DeleteQueue } from "@/lib/b2Cleanup";
 import { requireStaff } from "@/lib/auth";
+import { toStoredUrl } from "@/lib/b2";
 import { getDrama, updateDramaAdmin, deleteDramaAdmin, logActivity } from "@/lib/db";
 import { dramaForChange, dramaOwnerNote, dramaPermissions } from "@/lib/dramaAccess";
 import { actorOf, canManageOwned } from "@/lib/reelPermissions";
@@ -59,7 +60,7 @@ export async function PUT(req: NextRequest, { params }: Ctx) {
     const before = await getDrama(id, true);
     const drama = await updateDramaAdmin(id, {
       title: body.title,
-      cover: body.cover,
+      cover: await toStoredUrl("dramas", body.cover),
       synopsis: body.synopsis,
       tags,
       playCount: isAdmin && body.playCount !== undefined ? Number(body.playCount) : undefined,

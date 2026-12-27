@@ -16,7 +16,7 @@ declare module "backblaze-b2" {
       recommendedPartSize: number;
       absoluteMinimumPartSize: number;
       s3ApiUrl?: string;
-      allowed?: { capabilities?: string[]; bucketId?: string | null; namePrefix?: string | null };
+      allowed?: { capabilities?: string[]; bucketId?: string | null; bucketName?: string | null; namePrefix?: string | null };
     };
   }
 

@@ -109,7 +109,7 @@ export async function runStorageCheck(folderType: FolderType): Promise<{ ok: boo
         same,
         same
           ? "The link the app gets downloads the image correctly."
-          : `Downloading through the link failed (HTTP ${res.status}).${config!.publicUrl ? " Check the Public URL setting: it must serve this bucket." : ""}`
+          : `Downloading through the link failed (HTTP ${res.status}).${usesCdn ? ` (${new URL(signed).host}). Check the pull zone: it must serve this bucket.` : ""}`
       );
     }
     if (isPrivate && !usesCdn) {

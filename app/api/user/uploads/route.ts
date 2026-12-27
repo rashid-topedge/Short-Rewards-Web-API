@@ -2,15 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { takeRateLimit } from "@/lib/db";
 import { requireUser } from "@/lib/userAuth";
 import { listMyUploads, startUpload, abandonUpload } from "@/lib/userUploads";
-import { PRESIGNED_URL_TTL_SECONDS, presignedPut, deleteStoredFiles } from "@/lib/userUploadStorage";
+import { PRESIGNED_URL_TTL_SECONDS, presignedPut, deleteStoredFiles, previewUrls } from "@/lib/userUploadStorage";
 import { uploadError } from "@/lib/userUploadHttp";
 
-/** GET /api/user/uploads → { items: MyUpload[] } (newest first, withdrawn ones left out) */
+/**
+ * GET /api/user/uploads → { items: MyUpload[] } (newest first, withdrawn ones left out).
+ * Uploads in review or published also have `thumbnailUrl` (a CDN link to their thumbnail).
+ */
 export async function GET(req: NextRequest) {
   const auth = await requireUser(req);
   if (!auth.ok) return auth.response;
   try {
-    return NextResponse.json({ items: await listMyUploads(auth.userId) }, { headers: { "Cache-Control": "private, no-store" } });
+    const uploads = await listMyUploads(auth.userId);
+    const thumbs = await previewUrls(uploads.map((u) => u.thumbFile)).catch(() => new Map<string, string>());
+    const items = uploads.map(({ thumbFile, ...u }) => ({ ...u, thumbnailUrl: (thumbFile && thumbs.get(thumbFile)) || null }));
+    return NextResponse.json({ items }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (err) {
     console.error("Failed to list uploads:", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

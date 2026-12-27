@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaff } from "@/lib/auth";
 import { createReelAdmin, getReelAdmin, listReelsAdmin, logActivity } from "@/lib/db";
-import { getUrlSigner } from "@/lib/b2";
+import { getUrlSigner, toStoredUrl } from "@/lib/b2";
 import { actorOf, reelPermissions } from "@/lib/reelPermissions";
 
 /**
@@ -110,8 +110,8 @@ export async function POST(req: NextRequest) {
     const reel = await createReelAdmin({
       title: body.title,
       synopsis: body.synopsis,
-      videoUrl: body.videoUrl,
-      thumbnailUrl: body.thumbnailUrl,
+      videoUrl: await toStoredUrl("reels", body.videoUrl as string),
+      thumbnailUrl: await toStoredUrl("reels", body.thumbnailUrl),
       durationSeconds: Math.max(0, Math.round(Number(body.durationSeconds) || 0)),
       dramaId: body.dramaId ? Number(body.dramaId) : null,
       episodeNumber: body.episodeNumber ? Number(body.episodeNumber) : null,

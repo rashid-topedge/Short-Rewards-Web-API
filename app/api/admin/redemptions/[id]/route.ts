@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getStaffSession, isAdminOrLead } from "@/lib/auth";
+import { toStoredUrl } from "@/lib/b2";
 import { logActivity, processRedemptionAdmin } from "@/lib/db";
 import { actorOf } from "@/lib/reelPermissions";
 
@@ -37,7 +38,7 @@ export async function POST(
     const result = await processRedemptionAdmin(redemptionId, {
       action,
       transactionRef: body?.transactionRef,
-      receiptUrl: body?.receiptUrl,
+      receiptUrl: typeof body?.receiptUrl === "string" ? await toStoredUrl("payouts", body.receiptUrl as string) : undefined,
       adminNotes: body?.adminNotes,
     });
 

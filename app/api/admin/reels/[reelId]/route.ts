@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse, after } from "next/server";
 import { processB2DeleteQueue } from "@/lib/b2Cleanup";
 import { requireStaff } from "@/lib/auth";
+import { toStoredUrl } from "@/lib/b2";
 import {
   deleteReelAdmin,
   getReelAdmin,
@@ -59,6 +60,10 @@ export async function PUT(req: NextRequest, ctx: Ctx) {
     const id = await reelIdFrom(ctx);
     if (!id) return NextResponse.json({ error: "Reel not found" }, { status: 404 });
     const body = (await req.json()) as Record<string, unknown>;
+    // The database keeps Backblaze links, also when a pull zone link was pasted.
+    for (const key of ["videoUrl", "thumbnailUrl"]) {
+      if (typeof body[key] === "string") body[key] = await toStoredUrl("reels", body[key]);
+    }
     const before = await getReelAdmin(id);
     if (!before) return NextResponse.json({ error: "Reel not found" }, { status: 404 });
 
